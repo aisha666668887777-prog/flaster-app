@@ -24,6 +24,7 @@ interface ItemDetailModalProps {
   item: SurplusItem | null;
   lang: Language;
   isFavorite: boolean;
+  isStoreClosed?: boolean;
   onToggleFavorite: (itemId: string) => void;
   onClose: () => void;
   onReserveNow: (item: SurplusItem, quantity: number) => void;
@@ -34,6 +35,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   item,
   lang,
   isFavorite,
+  isStoreClosed = false,
   onToggleFavorite,
   onClose,
   onReserveNow,
@@ -43,6 +45,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
 
   if (!item) return null;
 
+  const storeClosed = isStoreClosed || item.merchant.isOpen === false;
   const t = translations[lang];
   const isArabic = lang === 'ar';
 
@@ -216,14 +219,25 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
             {item.expiryTime && (
               <div className="flex items-center justify-between pt-1.5 border-t border-amber-200/70 text-[11px] font-metric text-emerald-900">
                 <span className="font-bold">
-                  {isArabic ? 'صالح للاستهلاك حتى (Best Before):' : 'Best Before / Expiry:'}
+                  {isArabic ? 'صلاحية العرض حتى:' : 'Offer Valid Until:'}
                 </span>
                 <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                  {new Date(item.expiryTime).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}{' '}
-                  ({pickupDay})
+                  {(() => {
+                    const expDate = new Date(item.expiryTime);
+                    if (Number.isNaN(expDate.getTime())) return item.expiryTime;
+                    const diffHours = (expDate.getTime() - Date.now()) / (3600 * 1000);
+                    if (diffHours > 24) {
+                      return expDate.toLocaleDateString(isArabic ? 'ar-AE' : 'en-AE', {
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                      });
+                    }
+                    return `${expDate.toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })} (${pickupDay})`;
+                  })()}
                 </span>
               </div>
             )}
@@ -330,23 +344,31 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           </div>
 
           {/* Action CTAs */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => onAddToCart(item, quantity)}
-              className="flex-1 sm:flex-initial h-12 px-4 rounded-xl bg-[#ee5253] hover:bg-[#d63f40] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md shadow-red-600/20 transition-all cursor-pointer"
-            >
-              <ShoppingCart className="w-4 h-4" />
-              <span>{t.quickAdd}</span>
-            </button>
+          {storeClosed ? (
+            <div className="px-4 py-3 rounded-xl bg-stone-200 border border-stone-300 text-stone-700 text-xs font-extrabold text-center">
+              {isArabic
+                ? 'هذا المتجر مغلق حالياً ولا يستقبل طلبات'
+                : 'This store is currently closed and not accepting orders'}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => onAddToCart(item, quantity)}
+                className="flex-1 sm:flex-initial h-12 px-4 rounded-xl bg-[#ee5253] hover:bg-[#d63f40] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-md shadow-red-600/20 transition-all cursor-pointer"
+              >
+                <ShoppingCart className="w-4 h-4" />
+                <span>{t.quickAdd}</span>
+              </button>
 
-            <button
-              onClick={() => onReserveNow(item, quantity)}
-              className="flex-1 sm:flex-initial h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-extrabold flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer"
-            >
-              <span>{t.reserveNow}</span>
-              <ArrowRight className="w-4 h-4 rtl:rotate-180" />
-            </button>
-          </div>
+              <button
+                onClick={() => onReserveNow(item, quantity)}
+                className="flex-1 sm:flex-initial h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-extrabold flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer"
+              >
+                <span>{t.reserveNow}</span>
+                <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

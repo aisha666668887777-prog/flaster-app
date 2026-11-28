@@ -3,6 +3,128 @@
  * Central Platform Configuration, Money (Fils) Utilities & Support Settings
  */
 
+export type SubscriptionTierId = 'normal' | 'pro' | 'max';
+export type MerchantSubscriptionTier = SubscriptionTierId | 'custom';
+
+export interface SubscriptionPlanConfig {
+  id: SubscriptionTierId;
+  name: string;
+  priceAed: number;
+  commissionPercent: number;
+  taglineAr?: string;
+  taglineEn?: string;
+  featuresAr?: string[];
+  featuresEn?: string[];
+  includesManagedSetup?: boolean;
+  includesHomeSpotlight?: boolean;
+}
+
+export interface SubscriptionPlansConfig {
+  normal: SubscriptionPlanConfig;
+  pro: SubscriptionPlanConfig;
+  max: SubscriptionPlanConfig;
+}
+
+export interface SubscriptionTierDefaultMeta {
+  id: SubscriptionTierId;
+  name: string;
+  taglineAr: string;
+  taglineEn: string;
+  featuresAr: string[];
+  featuresEn: string[];
+  includesManagedSetup: boolean;
+  includesHomeSpotlight: boolean;
+}
+
+export const SUBSCRIPTION_TIER_META: Record<SubscriptionTierId, SubscriptionTierDefaultMeta> = {
+  normal: {
+    id: 'normal',
+    name: 'Normal',
+    taglineAr: 'تخفيض نسبة العمولة فقط',
+    taglineEn: 'Reduced commission rate only',
+    featuresAr: [
+      'تخفيض نسبة العمولة على الطلبات الجديدة',
+      'لوحة تحكم كاملة لإدارة منتجاتك وعروضك بنفسك',
+      'إشعارات تلقائية عبر واتساب وتنبيه فوري (5 دقائق) لكل طلب',
+    ],
+    featuresEn: [
+      'Reduced platform commission rate on new orders',
+      'Full self-service portal to manage your products and offers',
+      'Automatic WhatsApp order alerts & 5-minute loud order alarm',
+    ],
+    includesManagedSetup: false,
+    includesHomeSpotlight: false,
+  },
+  pro: {
+    id: 'pro',
+    name: 'Pro',
+    taglineAr: 'إضافة متجرك ورفع صور منتجاتك بالكامل من فريقنا',
+    taglineEn: 'Full managed store setup & product photo uploads by our team',
+    featuresAr: [
+      'فريق فلاستر يضيف متجرك بالكامل ويجهّز حسابك نيابةً عنك',
+      'رفع وتنسيق صور منتجاتك وعروضك الحقيقية من قِبل فريقنا',
+      'أولوية في الدعم الفني وتحديث العروض عند الحاجة',
+    ],
+    featuresEn: [
+      'Flaster team adds and sets up your entire store for you',
+      'Our team uploads and formats your real product photos',
+      'Priority partner onboarding & catalog support',
+    ],
+    includesManagedSetup: true,
+    includesHomeSpotlight: false,
+  },
+  max: {
+    id: 'max',
+    name: 'Max',
+    taglineAr: 'ظهور متجرك وعروضك في الواجهة الإعلانية الرئيسية للتطبيق',
+    taglineEn: 'Main homepage advertising showcase for your store & items',
+    featuresAr: [
+      'عرض متجرك ومنتجاتك في الواجهة الرئيسية الإعلانية للتطبيق أمام جميع الزبائن',
+      'إضافة المتجر بالكامل ورفع صور المنتجات من قِبل فريق فلاستر',
+      'أعلى أولوية ظهور في التطبيق لجذب أكبر عدد من الطلبات والمبيعات',
+    ],
+    featuresEn: [
+      'Featured store & items spotlight on the app main homepage showcase',
+      'Full store setup & product photo uploads handled by Flaster team',
+      'Top promotional visibility across the app to maximize orders',
+    ],
+    includesManagedSetup: true,
+    includesHomeSpotlight: true,
+  },
+};
+
+export function getPlanDisplayDetails(
+  tier: SubscriptionTierId,
+  plan?: SubscriptionPlanConfig | null
+): SubscriptionTierDefaultMeta & { priceAed?: number; commissionPercent?: number } {
+  const base = SUBSCRIPTION_TIER_META[tier];
+  return {
+    ...base,
+    name: plan?.name?.trim() || base.name,
+    taglineAr: plan?.taglineAr?.trim() || base.taglineAr,
+    taglineEn: plan?.taglineEn?.trim() || base.taglineEn,
+    featuresAr:
+      Array.isArray(plan?.featuresAr) && plan.featuresAr.length > 0
+        ? plan.featuresAr
+        : base.featuresAr,
+    featuresEn:
+      Array.isArray(plan?.featuresEn) && plan.featuresEn.length > 0
+        ? plan.featuresEn
+        : base.featuresEn,
+    includesManagedSetup:
+      typeof plan?.includesManagedSetup === 'boolean'
+        ? plan.includesManagedSetup
+        : base.includesManagedSetup,
+    includesHomeSpotlight:
+      typeof plan?.includesHomeSpotlight === 'boolean'
+        ? plan.includesHomeSpotlight
+        : base.includesHomeSpotlight,
+    priceAed: typeof plan?.priceAed === 'number' ? plan.priceAed : undefined,
+    commissionPercent:
+      typeof plan?.commissionPercent === 'number' ? plan.commissionPercent : undefined,
+  };
+}
+
 export interface PlatformSettings {
   businessName: string;
   businessNameEn?: string;
@@ -12,12 +134,17 @@ export interface PlatformSettings {
   supportWhatsappDigits: string; // e.g. "971504116994"
   supportEmail: string;
   vatRatePercent: number; // 5% UAE VAT included in prices
-  defaultCommissionPercent: number; // 15% default
+  defaultCommissionPercent: number; // Default fallback commission %
   minCommissionPercent: number; // 0%
   maxCommissionPercent: number; // 100%
   welcomeBonusPoints: number; // 90 points awarded upon signup
   pointsPerAed: number; // 100 points = 1 AED (1 point = 1 fil)
   sequentialInvoiceCounter: number;
+  /**
+   * Subscription tiers (Normal / Pro / Max) loaded strictly from Firestore /settings/global.
+   * Undefined until configured & saved by Admin in the database (never hardcoded in logic).
+   */
+  subscriptionPlans?: SubscriptionPlansConfig;
 }
 
 export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
@@ -36,6 +163,34 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   pointsPerAed: 100,
   sequentialInvoiceCounter: 1001,
 };
+
+/**
+ * Resolves a merchant's effective commission percentage for NEW orders:
+ * - If assigned to a subscription tier (normal / pro / max) AND that tier exists in live DB settings,
+ *   uses the live tier commissionPercent from Firestore.
+ * - Otherwise falls back to the merchant's custom commissionPercent or platform default.
+ */
+export function resolveEffectiveMerchantCommission(
+  merchant: { subscriptionTier?: MerchantSubscriptionTier; commissionPercent?: number } | null | undefined,
+  settings?: PlatformSettings | null
+): number {
+  const tier = merchant?.subscriptionTier;
+  if (tier && tier !== 'custom' && settings?.subscriptionPlans?.[tier]) {
+    const tierRate = settings.subscriptionPlans[tier].commissionPercent;
+    if (typeof tierRate === 'number' && Number.isFinite(tierRate) && tierRate >= 0 && tierRate <= 100) {
+      return Number(tierRate.toFixed(2));
+    }
+  }
+  if (
+    typeof merchant?.commissionPercent === 'number' &&
+    Number.isFinite(merchant.commissionPercent) &&
+    merchant.commissionPercent >= 0 &&
+    merchant.commissionPercent <= 100
+  ) {
+    return Number(merchant.commissionPercent.toFixed(2));
+  }
+  return settings?.defaultCommissionPercent ?? DEFAULT_PLATFORM_SETTINGS.defaultCommissionPercent;
+}
 
 // Platform Pricing & Fee Rules
 export const MIN_MERCHANT_ITEM_PRICE_AED = 0.01;

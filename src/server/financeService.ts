@@ -7,10 +7,14 @@ import { adminDb } from './adminAuth.ts';
 import {
   CUSTOMER_SERVICE_FEE_FILS,
   DEFAULT_PLATFORM_SETTINGS,
+  type MerchantSubscriptionTier,
   type PlatformSettings,
+  type SubscriptionPlansConfig,
+  type SubscriptionTierId,
   calculateIncludedVatFils,
   filsToAed,
   formatSequentialInvoiceNumber,
+  resolveEffectiveMerchantCommission,
   validateCommissionRate,
 } from '../config/platformConfig.ts';
 import { INITIAL_MERCHANT_PARTNERS } from '../data/mockData.ts';
@@ -61,9 +65,132 @@ export interface MerchantSettlementStatement {
 // Platform settings synced with Firestore
 let currentPlatformSettings: PlatformSettings = { ...DEFAULT_PLATFORM_SETTINGS };
 
+function sanitizePlanStrings(raw: unknown, maxItems = 8, maxLen = 160): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((x): x is string => typeof x === 'string')
+    .map((x) => x.trim().slice(0, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function validateAndSanitizeSubscriptionPlans(
+  raw: unknown
+): { valid: boolean; plans?: SubscriptionPlansConfig; error?: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { valid: false, error: 'subscriptionPlans must be an object with normal, pro, and max tiers' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const tiers: SubscriptionTierId[] = ['normal', 'pro', 'max'];
+  const defaultNames: Record<SubscriptionTierId, string> = {
+    normal: 'Normal',
+    pro: 'Pro',
+    max: 'Max',
+  };
+  const result: Partial<SubscriptionPlansConfig> = {};
+  for (const tier of tiers) {
+    const entry = obj[tier];
+    if (!entry || typeof entry !== 'object') {
+      return { valid: false, error: `Missing configuration for plan "${tier}"` };
+    }
+    const e = entry as Record<string, unknown>;
+    const priceAed = Number(e.priceAed);
+    const commissionPercent = Number(e.commissionPercent);
+    if (!Number.isFinite(priceAed) || priceAed < 0) {
+      return { valid: false, error: `Plan "${tier}" price must be 0 or greater` };
+    }
+    const commCheck = validateCommissionRate(commissionPercent);
+    if (!commCheck.valid) {
+      return { valid: false, error: `Plan "${tier}": ${commCheck.error}` };
+    }
+    const featuresAr = sanitizePlanStrings(e.featuresAr);
+    const featuresEn = sanitizePlanStrings(e.featuresEn);
+    result[tier] = {
+      id: tier,
+      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim().slice(0, 40) : defaultNames[tier],
+      priceAed: Number(priceAed.toFixed(2)),
+      commissionPercent: commCheck.sanitizedRate,
+      ...(typeof e.taglineAr === 'string' && e.taglineAr.trim() ? { taglineAr: e.taglineAr.trim().slice(0, 140) } : {}),
+      ...(typeof e.taglineEn === 'string' && e.taglineEn.trim() ? { taglineEn: e.taglineEn.trim().slice(0, 140) } : {}),
+      ...(featuresAr ? { featuresAr } : {}),
+      ...(featuresEn ? { featuresEn } : {}),
+      includesManagedSetup:
+        typeof e.includesManagedSetup === 'boolean' ? e.includesManagedSetup : tier === 'pro' || tier === 'max',
+      includesHomeSpotlight:
+        typeof e.includesHomeSpotlight === 'boolean' ? e.includesHomeSpotlight : tier === 'max',
+    };
+  }
+  return { valid: true, plans: result as SubscriptionPlansConfig };
+}
+
+// Hydrate persisted settings & merchants from Firestore on server boot (best-effort)
+void (async () => {
+  try {
+    const snap = await adminDb.collection('settings').doc('global').get();
+    if (snap.exists) {
+      const data = snap.data() as Record<string, unknown>;
+      const plansCheck = data.subscriptionPlans
+        ? validateAndSanitizeSubscriptionPlans(data.subscriptionPlans)
+        : null;
+      currentPlatformSettings = {
+        ...currentPlatformSettings,
+        businessName: typeof data.businessName === 'string' ? data.businessName : currentPlatformSettings.businessName,
+        businessNameEn: typeof data.businessNameEn === 'string' ? data.businessNameEn : currentPlatformSettings.businessNameEn,
+        businessNameAr: typeof data.businessNameAr === 'string' ? data.businessNameAr : currentPlatformSettings.businessNameAr,
+        trn: typeof data.trn === 'string' ? data.trn : currentPlatformSettings.trn,
+        supportPhoneE164: typeof data.supportPhoneE164 === 'string' ? data.supportPhoneE164 : currentPlatformSettings.supportPhoneE164,
+        defaultCommissionPercent:
+          typeof data.defaultCommissionPercent === 'number'
+            ? data.defaultCommissionPercent
+            : currentPlatformSettings.defaultCommissionPercent,
+        sequentialInvoiceCounter:
+          typeof data.sequentialInvoiceCounter === 'number'
+            ? data.sequentialInvoiceCounter
+            : currentPlatformSettings.sequentialInvoiceCounter,
+        ...(plansCheck?.valid && plansCheck.plans ? { subscriptionPlans: plansCheck.plans } : {}),
+      };
+    }
+    const merchantsSnap = await adminDb.collection('merchants').get();
+    merchantsSnap.forEach((docSnap: any) => {
+      const data = docSnap.data() as Partial<MerchantPartner>;
+      if (data && (data.id || docSnap.id)) {
+        const id = data.id || docSnap.id;
+        merchantCommissionsMap.set(id, {
+          id,
+          name: data.name || id,
+          nameAr: data.nameAr || data.name || id,
+          category: (data.category as MerchantPartner['category']) || 'restaurants_cafeterias',
+          neighborhood: data.neighborhood || 'Ras Al Khaimah',
+          neighborhoodAr: data.neighborhoodAr || 'رأس الخيمة',
+          commissionPercent: typeof data.commissionPercent === 'number' ? data.commissionPercent : currentPlatformSettings.defaultCommissionPercent,
+          subscriptionTier: data.subscriptionTier,
+          subscriptionStatus: data.subscriptionStatus,
+          subscriptionStartedAt: data.subscriptionStartedAt,
+          subscriptionRenewsAt: data.subscriptionRenewsAt,
+          autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : undefined,
+          lastSubscriptionPaymentId: data.lastSubscriptionPaymentId,
+          lastSubscriptionAmountAed:
+            typeof data.lastSubscriptionAmountAed === 'number' ? data.lastSubscriptionAmountAed : undefined,
+          subscriptionPaymentProvider: data.subscriptionPaymentProvider,
+          isOpen: data.isOpen !== false,
+          isVerified: Boolean(data.isVerified ?? true),
+          totalSalesAed: data.totalSalesAed || 0,
+          activeListingsCount: data.activeListingsCount || 0,
+          rating: data.rating || 4.9,
+          phone: data.phone,
+          iban: data.iban,
+        });
+      }
+    });
+  } catch {
+    // Firestore Admin unavailable locally; memory state remains active
+  }
+})();
+
 // Merchant commission registry synced with Firestore
 const merchantCommissionsMap = new Map<string, MerchantPartner>(
-  INITIAL_MERCHANT_PARTNERS.map((m) => [m.id, { ...m }])
+  INITIAL_MERCHANT_PARTNERS.map((m) => [m.id, { ...m, isOpen: m.isOpen !== false }])
 );
 
 // Commission change audit logs synced with Firestore
@@ -88,9 +215,19 @@ export async function updatePlatformSettings(
     updates.defaultCommissionPercent = check.sanitizedRate;
   }
 
+  let validatedPlans: SubscriptionPlansConfig | undefined = currentPlatformSettings.subscriptionPlans;
+  if (updates.subscriptionPlans !== undefined) {
+    const plansCheck = validateAndSanitizeSubscriptionPlans(updates.subscriptionPlans);
+    if (!plansCheck.valid || !plansCheck.plans) {
+      return { success: false, settings: currentPlatformSettings, error: plansCheck.error };
+    }
+    validatedPlans = plansCheck.plans;
+  }
+
   currentPlatformSettings = {
     ...currentPlatformSettings,
     ...updates,
+    ...(validatedPlans ? { subscriptionPlans: validatedPlans } : {}),
     trn: typeof updates.trn === 'string' ? updates.trn.trim().slice(0, 32) : currentPlatformSettings.trn,
     supportPhoneE164:
       typeof updates.supportPhoneE164 === 'string'
@@ -240,9 +377,454 @@ export function removeMerchantPartner(merchantId: string): void {
 
 export function getMerchantCommissionPercent(merchantId: string): number {
   const merchantPartner = merchantCommissionsMap.get(merchantId);
-  const rawRate = merchantPartner?.commissionPercent ?? currentPlatformSettings.defaultCommissionPercent;
-  const check = validateCommissionRate(rawRate);
-  return check.valid ? check.sanitizedRate : 15;
+  return resolveEffectiveMerchantCommission(merchantPartner, currentPlatformSettings);
+}
+
+export function getMerchantSubscriptionTier(merchantId: string): MerchantSubscriptionTier | undefined {
+  return merchantCommissionsMap.get(merchantId)?.subscriptionTier;
+}
+
+export function isMerchantStoreOpen(merchantId: string): boolean {
+  const merchantPartner = merchantCommissionsMap.get(merchantId);
+  if (!merchantPartner) return true;
+  return merchantPartner.isOpen !== false;
+}
+
+/**
+ * Resolves a partner store's phone & name for automatic WhatsApp order notifications.
+ * Checks in-memory registry first, then falls back to Firestore /merchants and /merchant_accounts.
+ */
+export async function getMerchantContactForAlert(
+  merchantId: string
+): Promise<{ phone?: string; nameAr?: string; name?: string } | null> {
+  if (!merchantId) return null;
+  const cached = merchantCommissionsMap.get(merchantId);
+  if (cached?.phone && cached.phone.trim()) {
+    return { phone: cached.phone.trim(), nameAr: cached.nameAr, name: cached.name };
+  }
+
+  try {
+    const merchantSnap = await adminDb.collection('merchants').doc(merchantId).get();
+    if (merchantSnap.exists) {
+      const data = merchantSnap.data() as Record<string, unknown>;
+      const phone = typeof data.phone === 'string' ? data.phone.trim() : '';
+      if (phone) {
+        return {
+          phone,
+          nameAr: typeof data.nameAr === 'string' ? data.nameAr : cached?.nameAr,
+          name: typeof data.name === 'string' ? data.name : cached?.name,
+        };
+      }
+    }
+    const accountSnap = await adminDb.collection('merchant_accounts').doc(merchantId).get();
+    if (accountSnap.exists) {
+      const data = accountSnap.data() as Record<string, unknown>;
+      const phone = typeof data.phone === 'string' ? data.phone.trim() : '';
+      if (phone) {
+        return {
+          phone,
+          nameAr: typeof data.nameAr === 'string' ? data.nameAr : cached?.nameAr,
+          name: typeof data.name === 'string' ? data.name : cached?.name,
+        };
+      }
+    }
+  } catch {
+    // Firestore Admin unavailable locally
+  }
+
+  return cached ? { phone: cached.phone, nameAr: cached.nameAr, name: cached.name } : null;
+}
+
+export async function updateMerchantSubscriptionTier(params: {
+  merchantId: string;
+  tier: MerchantSubscriptionTier;
+  changedBy: string;
+}): Promise<{ success: boolean; merchant?: MerchantPartner; error?: string }> {
+  const { merchantId, tier } = params;
+  if (!merchantId) return { success: false, error: 'merchantId is required' };
+  if (!['normal', 'pro', 'max', 'custom'].includes(tier)) {
+    return { success: false, error: 'Invalid subscription tier' };
+  }
+
+  const existing = merchantCommissionsMap.get(merchantId) || {
+    id: merchantId,
+    name: merchantId,
+    nameAr: merchantId,
+    category: 'restaurants_cafeterias' as const,
+    neighborhood: 'Ras Al Khaimah',
+    neighborhoodAr: 'رأس الخيمة',
+    commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+    isOpen: true,
+    isVerified: true,
+    totalSalesAed: 0,
+    activeListingsCount: 0,
+    rating: 4.9,
+  };
+
+  const tierCommission =
+    tier !== 'custom' && currentPlatformSettings.subscriptionPlans?.[tier]
+      ? currentPlatformSettings.subscriptionPlans[tier].commissionPercent
+      : existing.commissionPercent;
+
+  const updated: MerchantPartner = {
+    ...existing,
+    subscriptionTier: tier,
+    commissionPercent: tierCommission,
+  };
+  merchantCommissionsMap.set(merchantId, updated);
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        subscriptionTier: tier,
+        commissionPercent: tierCommission,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return { success: true, merchant: updated };
+}
+
+/**
+ * Activates or switches a partner store's subscription tier after verified payment (or 0 AED plan)
+ * and persists billing metadata (+30 day renewal window, autoRenew flag, payment reference).
+ * Historical orders retain their frozen commission snapshot; new commission applies only to future orders.
+ */
+export async function activateMerchantSubscription(params: {
+  merchantId: string;
+  tier: SubscriptionTierId;
+  paymentId: string;
+  amountAed: number;
+  provider: 'ziina' | 'stripe' | 'sandbox' | 'admin';
+  autoRenew?: boolean;
+}): Promise<{ success: boolean; merchant?: MerchantPartner; error?: string }> {
+  const { merchantId, tier, paymentId, amountAed, provider } = params;
+  if (!merchantId) return { success: false, error: 'merchantId is required' };
+  if (!['normal', 'pro', 'max'].includes(tier)) {
+    return { success: false, error: 'Invalid subscription tier' };
+  }
+
+  const existing = merchantCommissionsMap.get(merchantId) || {
+    id: merchantId,
+    name: merchantId,
+    nameAr: merchantId,
+    category: 'restaurants_cafeterias' as const,
+    neighborhood: 'Ras Al Khaimah',
+    neighborhoodAr: 'رأس الخيمة',
+    commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+    isOpen: true,
+    isVerified: true,
+    totalSalesAed: 0,
+    activeListingsCount: 0,
+    rating: 4.9,
+  };
+
+  const livePlan = currentPlatformSettings.subscriptionPlans?.[tier];
+  const tierCommission =
+    typeof livePlan?.commissionPercent === 'number'
+      ? livePlan.commissionPercent
+      : existing.commissionPercent;
+
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const renewsAtIso = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const resolvedAutoRenew =
+    typeof params.autoRenew === 'boolean'
+      ? params.autoRenew
+      : typeof existing.autoRenew === 'boolean'
+        ? existing.autoRenew
+        : true;
+
+  const updated: MerchantPartner = {
+    ...existing,
+    subscriptionTier: tier,
+    commissionPercent: tierCommission,
+    subscriptionStatus: 'active',
+    subscriptionStartedAt: nowIso,
+    subscriptionRenewsAt: renewsAtIso,
+    autoRenew: resolvedAutoRenew,
+    lastSubscriptionPaymentId: paymentId.slice(0, 160),
+    lastSubscriptionAmountAed: Number(Math.max(0, amountAed).toFixed(2)),
+    subscriptionPaymentProvider: provider,
+  };
+  merchantCommissionsMap.set(merchantId, updated);
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        subscriptionTier: tier,
+        commissionPercent: tierCommission,
+        subscriptionStatus: 'active',
+        subscriptionStartedAt: nowIso,
+        subscriptionRenewsAt: renewsAtIso,
+        autoRenew: resolvedAutoRenew,
+        lastSubscriptionPaymentId: updated.lastSubscriptionPaymentId,
+        lastSubscriptionAmountAed: updated.lastSubscriptionAmountAed,
+        subscriptionPaymentProvider: provider,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return { success: true, merchant: updated };
+}
+
+/**
+ * Updates a partner store's monthly auto-renewal preference in memory and Firestore.
+ */
+export async function setMerchantAutoRenew(params: {
+  merchantId: string;
+  autoRenew: boolean;
+}): Promise<{ success: boolean; merchant?: MerchantPartner; error?: string }> {
+  const { merchantId, autoRenew } = params;
+  if (!merchantId) return { success: false, error: 'merchantId is required' };
+  const cleanAutoRenew = Boolean(autoRenew);
+  const nowIso = new Date().toISOString();
+
+  const existing = merchantCommissionsMap.get(merchantId) || {
+    id: merchantId,
+    name: merchantId,
+    nameAr: merchantId,
+    category: 'restaurants_cafeterias' as const,
+    neighborhood: 'Ras Al Khaimah',
+    neighborhoodAr: 'رأس الخيمة',
+    commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+    isOpen: true,
+    isVerified: true,
+    totalSalesAed: 0,
+    activeListingsCount: 0,
+    rating: 4.9,
+  };
+
+  const updated: MerchantPartner = {
+    ...existing,
+    autoRenew: cleanAutoRenew,
+  };
+  merchantCommissionsMap.set(merchantId, updated);
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        autoRenew: cleanAutoRenew,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return { success: true, merchant: updated };
+}
+
+export interface MerchantBillingProviderRecord {
+  merchantId: string;
+  tier: SubscriptionTierId;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  autoRenew: boolean;
+  updatedAt: string;
+}
+
+const merchantBillingRecords = new Map<string, MerchantBillingProviderRecord>();
+
+export async function getMerchantBillingProviderRecord(
+  merchantId: string
+): Promise<MerchantBillingProviderRecord | null> {
+  if (!merchantId) return null;
+  const cached = merchantBillingRecords.get(merchantId);
+  if (cached) return { ...cached };
+  try {
+    const snap = await adminDb.collection('merchant_subscriptions').doc(merchantId).get();
+    if (snap.exists) {
+      const data = snap.data() as Partial<MerchantBillingProviderRecord>;
+      const record: MerchantBillingProviderRecord = {
+        merchantId,
+        tier:
+          data.tier === 'normal' || data.tier === 'pro' || data.tier === 'max'
+            ? data.tier
+            : 'normal',
+        stripeCustomerId: typeof data.stripeCustomerId === 'string' ? data.stripeCustomerId : undefined,
+        stripeSubscriptionId:
+          typeof data.stripeSubscriptionId === 'string' ? data.stripeSubscriptionId : undefined,
+        autoRenew: data.autoRenew !== false,
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+      };
+      merchantBillingRecords.set(merchantId, record);
+      return { ...record };
+    }
+  } catch {
+    // Graceful local fallback
+  }
+  return null;
+}
+
+export async function saveMerchantBillingProviderRecord(params: {
+  merchantId: string;
+  tier: SubscriptionTierId;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  autoRenew?: boolean;
+}): Promise<MerchantBillingProviderRecord> {
+  const existing = await getMerchantBillingProviderRecord(params.merchantId);
+  const record: MerchantBillingProviderRecord = {
+    merchantId: params.merchantId,
+    tier: params.tier,
+    stripeCustomerId: params.stripeCustomerId || existing?.stripeCustomerId,
+    stripeSubscriptionId: params.stripeSubscriptionId || existing?.stripeSubscriptionId,
+    autoRenew: typeof params.autoRenew === 'boolean' ? params.autoRenew : true,
+    updatedAt: new Date().toISOString(),
+  };
+  merchantBillingRecords.set(params.merchantId, record);
+  try {
+    await adminDb.collection('merchant_subscriptions').doc(params.merchantId).set(record, { merge: true });
+  } catch {
+    // Graceful local fallback
+  }
+  return record;
+}
+
+/**
+ * Stops monthly auto-renewal and marks the merchant subscription as cancelled for the next cycle.
+ */
+export async function cancelMerchantSubscription(params: {
+  merchantId: string;
+}): Promise<{ success: boolean; merchant?: MerchantPartner; error?: string }> {
+  const { merchantId } = params;
+  if (!merchantId) return { success: false, error: 'merchantId is required' };
+  const nowIso = new Date().toISOString();
+
+  const existing = merchantCommissionsMap.get(merchantId) || {
+    id: merchantId,
+    name: merchantId,
+    nameAr: merchantId,
+    category: 'restaurants_cafeterias' as const,
+    neighborhood: 'Ras Al Khaimah',
+    neighborhoodAr: 'رأس الخيمة',
+    commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+    isOpen: true,
+    isVerified: true,
+    totalSalesAed: 0,
+    activeListingsCount: 0,
+    rating: 4.9,
+  };
+
+  const updated: MerchantPartner = {
+    ...existing,
+    autoRenew: false,
+    subscriptionStatus: 'cancelled',
+  };
+  merchantCommissionsMap.set(merchantId, updated);
+
+  const billingRec = merchantBillingRecords.get(merchantId);
+  if (billingRec) {
+    merchantBillingRecords.set(merchantId, { ...billingRec, autoRenew: false, updatedAt: nowIso });
+  }
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        autoRenew: false,
+        subscriptionStatus: 'cancelled',
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await adminDb.collection('merchant_subscriptions').doc(merchantId).set(
+      {
+        autoRenew: false,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return { success: true, merchant: updated };
+}
+
+/**
+ * Marks a partner store's 30-day subscription as expired once subscriptionRenewsAt has passed.
+ */
+export async function markMerchantSubscriptionExpired(
+  merchantId: string
+): Promise<MerchantPartner | null> {
+  if (!merchantId) return null;
+  const existing = merchantCommissionsMap.get(merchantId);
+  if (!existing) return null;
+  if (existing.subscriptionStatus === 'expired') return existing;
+
+  const nowIso = new Date().toISOString();
+  const updated: MerchantPartner = {
+    ...existing,
+    subscriptionStatus: 'expired',
+  };
+  merchantCommissionsMap.set(merchantId, updated);
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        subscriptionStatus: 'expired',
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return updated;
+}
+
+export async function updateMerchantOpenStatus(params: {
+  merchantId: string;
+  isOpen: boolean;
+}): Promise<{ success: boolean; merchantId: string; isOpen: boolean; error?: string }> {
+  const { merchantId, isOpen } = params;
+  if (!merchantId) return { success: false, merchantId: '', isOpen: true, error: 'merchantId is required' };
+  const cleanOpen = Boolean(isOpen);
+
+  const existing = merchantCommissionsMap.get(merchantId);
+  if (existing) {
+    merchantCommissionsMap.set(merchantId, { ...existing, isOpen: cleanOpen });
+  } else {
+    merchantCommissionsMap.set(merchantId, {
+      id: merchantId,
+      name: merchantId,
+      nameAr: merchantId,
+      category: 'restaurants_cafeterias',
+      neighborhood: 'Ras Al Khaimah',
+      neighborhoodAr: 'رأس الخيمة',
+      commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+      isOpen: cleanOpen,
+      isVerified: true,
+      totalSalesAed: 0,
+      activeListingsCount: 0,
+      rating: 4.9,
+    });
+  }
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        isOpen: cleanOpen,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return { success: true, merchantId, isOpen: cleanOpen };
 }
 
 /**

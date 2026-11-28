@@ -13,8 +13,16 @@
  */
 
 import crypto from 'crypto';
-import { getMerchantCommissionPercent, getPlatformSettings } from './financeService.ts';
-import { filsToAed } from '../config/platformConfig.ts';
+import {
+  activateMerchantSubscription,
+  cancelMerchantSubscription,
+  getMerchantBillingProviderRecord,
+  getMerchantCommissionPercent,
+  getPlatformSettings,
+  saveMerchantBillingProviderRecord,
+} from './financeService.ts';
+import { filsToAed, type SubscriptionTierId } from '../config/platformConfig.ts';
+import type { MerchantPartner } from '../types/index.ts';
 
 export interface PaymentIntentRequest {
   idempotencyKey: string;
@@ -54,6 +62,10 @@ export interface PaymentIntentResponse {
 export interface HostedPaymentIntentRecord {
   intentId: string;
   orderId?: string;
+  kind?: 'order' | 'subscription';
+  merchantId?: string;
+  targetTier?: SubscriptionTierId;
+  autoRenew?: boolean;
   provider: 'ziina' | 'stripe' | 'sandbox';
   status: 'pending' | 'completed' | 'failed' | 'canceled';
   amountFils: number;
@@ -581,6 +593,22 @@ export async function handleZiinaWebhook(
         existing.verifiedAt = new Date().toISOString();
       }
       hostedIntents.set(intentId, existing);
+
+      if (
+        mappedStatus === 'completed' &&
+        existing.kind === 'subscription' &&
+        existing.merchantId &&
+        existing.targetTier
+      ) {
+        await activateMerchantSubscription({
+          merchantId: existing.merchantId,
+          tier: existing.targetTier,
+          paymentId: intentId,
+          amountAed: filsToAed(existing.amountFils),
+          provider: 'ziina',
+          autoRenew: existing.autoRenew,
+        });
+      }
     }
 
     if (webhookOrderSyncListener) {
@@ -673,8 +701,33 @@ export async function handleStripeWebhook(
         status?: string;
         amount_total?: number;
         amount_received?: number;
+        amount_paid?: number;
         client_reference_id?: string;
-        metadata?: { orderId?: string };
+        subscription?: string;
+        customer?: string;
+        subscription_details?: {
+          metadata?: {
+            type?: string;
+            merchantId?: string;
+            tier?: string;
+          };
+        };
+        lines?: {
+          data?: Array<{
+            metadata?: {
+              type?: string;
+              merchantId?: string;
+              tier?: string;
+            };
+          }>;
+        };
+        metadata?: {
+          orderId?: string;
+          type?: string;
+          merchantId?: string;
+          tier?: string;
+          autoRenew?: string;
+        };
       };
     };
   }
@@ -763,6 +816,40 @@ export async function handleStripeWebhook(
       hostedIntents.set(intentId, existing);
     }
 
+    // Activate merchant subscription automatically on verified Stripe Checkout / recurring payment
+    const subMerchantId = obj?.metadata?.merchantId || existing?.merchantId;
+    const rawSubTier = obj?.metadata?.tier || existing?.targetTier;
+    const isSubscriptionEvent =
+      obj?.metadata?.type === 'merchant_subscription' || existing?.kind === 'subscription';
+    if (
+      mappedStatus === 'completed' &&
+      isSubscriptionEvent &&
+      subMerchantId &&
+      (rawSubTier === 'normal' || rawSubTier === 'pro' || rawSubTier === 'max')
+    ) {
+      const paidFils = typeof payloadAmount === 'number' ? payloadAmount : existing?.amountFils || 0;
+      const newStripeSubId = typeof obj?.subscription === 'string' ? obj.subscription : undefined;
+      const newStripeCustomerId = typeof obj?.customer === 'string' ? obj.customer : undefined;
+      if (newStripeSubId) {
+        await cancelPreviousStripeSubscriptionIfDifferent(subMerchantId, newStripeSubId);
+        await saveMerchantBillingProviderRecord({
+          merchantId: subMerchantId,
+          tier: rawSubTier,
+          stripeSubscriptionId: newStripeSubId,
+          stripeCustomerId: newStripeCustomerId,
+          autoRenew: true,
+        });
+      }
+      await activateMerchantSubscription({
+        merchantId: subMerchantId,
+        tier: rawSubTier,
+        paymentId: intentId,
+        amountAed: filsToAed(paidFils),
+        provider: 'stripe',
+        autoRenew: true,
+      });
+    }
+
     if (webhookOrderSyncListener) {
       await webhookOrderSyncListener({
         intentId,
@@ -773,10 +860,577 @@ export async function handleStripeWebhook(
       });
     }
 
-    return { valid: true, updated: Boolean(existing || orderId), intentId };
+    return { valid: true, updated: Boolean(existing || orderId || isSubscriptionEvent), intentId };
+  }
+
+  // Automatic monthly renewal charge on Stripe (Month 2, Month 3, ...)
+  if (eventType === 'invoice.payment_succeeded' && obj) {
+    const subMeta =
+      obj.subscription_details?.metadata ||
+      obj.lines?.data?.[0]?.metadata ||
+      obj.metadata;
+    const subMerchantId = subMeta?.merchantId;
+    const rawSubTier = subMeta?.tier;
+    if (
+      subMeta?.type === 'merchant_subscription' &&
+      subMerchantId &&
+      (rawSubTier === 'normal' || rawSubTier === 'pro' || rawSubTier === 'max')
+    ) {
+      const paidFils = typeof obj.amount_paid === 'number' ? obj.amount_paid : 0;
+      const subId = typeof obj.subscription === 'string' ? obj.subscription : undefined;
+      const custId = typeof obj.customer === 'string' ? obj.customer : undefined;
+      await saveMerchantBillingProviderRecord({
+        merchantId: subMerchantId,
+        tier: rawSubTier,
+        stripeSubscriptionId: subId,
+        stripeCustomerId: custId,
+        autoRenew: true,
+      });
+      await activateMerchantSubscription({
+        merchantId: subMerchantId,
+        tier: rawSubTier,
+        paymentId: obj.id || `INV-${Date.now()}`,
+        amountAed: filsToAed(paidFils),
+        provider: 'stripe',
+        autoRenew: true,
+      });
+      return { valid: true, updated: true, intentId: obj.id };
+    }
+  }
+
+  // Subscription ended/cancelled on Stripe
+  if (eventType === 'customer.subscription.deleted' && obj) {
+    const subMerchantId = obj.metadata?.merchantId;
+    if (obj.metadata?.type === 'merchant_subscription' && subMerchantId) {
+      await cancelMerchantSubscription({ merchantId: subMerchantId });
+      return { valid: true, updated: true, intentId: obj.id };
+    }
   }
 
   return { valid: true, updated: false, intentId };
+}
+
+/**
+ * Prevents double-charging when a store switches from one monthly tier to another
+ * (e.g. Max -> Pro or Max -> Normal): cancels the previous Stripe subscription automatically.
+ */
+async function cancelPreviousStripeSubscriptionIfDifferent(
+  merchantId: string,
+  newStripeSubscriptionId?: string
+): Promise<void> {
+  const stripeSecret = (process.env.STRIPE_SECRET_KEY || '').trim();
+  if (!stripeSecret) return;
+  try {
+    const prev = await getMerchantBillingProviderRecord(merchantId);
+    const oldSubId = prev?.stripeSubscriptionId;
+    if (!oldSubId || oldSubId === newStripeSubscriptionId) return;
+    await fetch(`https://api.stripe.com/v1/subscriptions/${encodeURIComponent(oldSubId)}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${stripeSecret}`,
+      },
+    });
+  } catch {
+    // Non-blocking best-effort cleanup
+  }
+}
+
+function sanitizeSafeOriginUrl(originUrl: string | undefined): string {
+  const candidate = (originUrl || '').trim().replace(/\/$/, '');
+  if (
+    candidate.startsWith('https://') ||
+    candidate.startsWith('http://localhost') ||
+    candidate.startsWith('http://127.0.0.1')
+  ) {
+    return candidate;
+  }
+  return (process.env.APP_URL || 'https://flaster.ae').trim().replace(/\/$/, '');
+}
+
+/**
+ * Creates a hosted partner subscription checkout session (Normal / Pro / Max).
+ * - Stripe (`STRIPE_SECRET_KEY`): supports true recurring monthly subscriptions (`mode=subscription`)
+ *   so the partner enters their card once and gets billed automatically every month.
+ * - Ziina (`ZIINA_API_TOKEN`): creates an official Ziina v2 Payment Intent transferring funds
+ *   automatically to the platform's Ziina account on every signup, upgrade, or renewal.
+ * - Sandbox: strictly only when neither live gateway token is configured.
+ */
+export async function createSubscriptionCheckoutIntent(params: {
+  merchantId: string;
+  merchantName: string;
+  tier: SubscriptionTierId;
+  amountFils: number;
+  autoRenew: boolean;
+  originUrl: string;
+  customerEmail?: string;
+}): Promise<{
+  success: boolean;
+  provider: 'ziina' | 'stripe' | 'sandbox';
+  mode: 'live' | 'test' | 'sandbox';
+  recurringSupported: boolean;
+  intentId: string;
+  redirectUrl?: string;
+  status: 'pending' | 'completed';
+  error?: string;
+}> {
+  if (!Number.isInteger(params.amountFils) || params.amountFils < 200) {
+    return {
+      success: false,
+      provider: 'sandbox',
+      mode: 'sandbox',
+      recurringSupported: false,
+      intentId: '',
+      status: 'pending',
+      error: 'قيمة الاشتراك الإلكتروني يجب أن تكون 2 درهم على الأقل (200 فلس).',
+    };
+  }
+
+  const ziinaToken = (process.env.ZIINA_API_TOKEN || '').trim();
+  const isZiinaTestMode = process.env.ZIINA_TEST_MODE === 'true';
+  const stripeSecret = (process.env.STRIPE_SECRET_KEY || '').trim();
+  const baseUrl = sanitizeSafeOriginUrl(params.originUrl);
+  const tierLabel = params.tier.toUpperCase();
+  const safeStoreName = (params.merchantName || params.merchantId).slice(0, 60);
+
+  // 1. Primary Gateway: Ziina UAE API v2 (already connected with Flaster — instant Apple Pay & Card)
+  if (ziinaToken) {
+    try {
+      const res = await fetch('https://api-v2.ziina.com/api/payment_intent', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${ziinaToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: params.amountFils,
+          currency_code: 'AED',
+          message: `Flaster ${tierLabel} Monthly Plan - ${safeStoreName}`.slice(0, 120),
+          success_url: `${baseUrl}/?subscription_payment=success&provider=ziina&intent_id={PAYMENT_INTENT_ID}&tier=${params.tier}&merchant_id=${encodeURIComponent(params.merchantId)}`,
+          cancel_url: `${baseUrl}/?subscription_payment=cancel&provider=ziina&tier=${params.tier}`,
+          failure_url: `${baseUrl}/?subscription_payment=failed&provider=ziina&tier=${params.tier}`,
+          test: isZiinaTestMode,
+          allow_tips: false,
+        }),
+      });
+
+      const data = (await res.json()) as {
+        id?: string;
+        redirect_url?: string;
+        message?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.id || !data.redirect_url) {
+        return {
+          success: false,
+          provider: 'ziina',
+          mode: isZiinaTestMode ? 'test' : 'live',
+          recurringSupported: false,
+          intentId: '',
+          status: 'pending',
+          error: data.message || data.error || `Ziina subscription checkout error (${res.status})`,
+        };
+      }
+
+      hostedIntents.set(data.id, {
+        intentId: data.id,
+        kind: 'subscription',
+        merchantId: params.merchantId,
+        targetTier: params.tier,
+        autoRenew: params.autoRenew,
+        provider: 'ziina',
+        status: 'pending',
+        amountFils: params.amountFils,
+        currency: 'AED',
+        paymentMethod: 'apple_pay',
+        redirectUrl: data.redirect_url,
+        message: `Flaster ${tierLabel} Monthly Subscription`,
+        createdAt: new Date().toISOString(),
+        testMode: isZiinaTestMode,
+      });
+
+      return {
+        success: true,
+        provider: 'ziina',
+        mode: isZiinaTestMode ? 'test' : 'live',
+        recurringSupported: false,
+        intentId: data.id,
+        redirectUrl: data.redirect_url,
+        status: 'pending',
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        success: false,
+        provider: 'ziina',
+        mode: isZiinaTestMode ? 'test' : 'live',
+        recurringSupported: false,
+        intentId: '',
+        status: 'pending',
+        error: `تعذر الاتصال ببوابة الدفع Ziina: ${msg}`,
+      };
+    }
+  }
+
+  // 2. Optional Secondary Fallback: Stripe (only if Ziina token is not set)
+  if (stripeSecret) {
+    try {
+      const formBody = new URLSearchParams();
+      formBody.append('mode', 'subscription');
+      formBody.append('payment_method_types[0]', 'card');
+      formBody.append('line_items[0][price_data][currency]', 'aed');
+      formBody.append(
+        'line_items[0][price_data][product_data][name]',
+        `Flaster Monthly Partner Plan — ${tierLabel} (${safeStoreName})`
+      );
+      formBody.append('line_items[0][price_data][unit_amount]', String(params.amountFils));
+      formBody.append('line_items[0][price_data][recurring][interval]', 'month');
+      formBody.append('line_items[0][quantity]', '1');
+      formBody.append(
+        'success_url',
+        `${baseUrl}/?subscription_payment=success&provider=stripe&intent_id={CHECKOUT_SESSION_ID}&tier=${params.tier}&merchant_id=${encodeURIComponent(params.merchantId)}`
+      );
+      formBody.append(
+        'cancel_url',
+        `${baseUrl}/?subscription_payment=cancel&provider=stripe&tier=${params.tier}`
+      );
+      formBody.append('metadata[type]', 'merchant_subscription');
+      formBody.append('metadata[merchantId]', params.merchantId);
+      formBody.append('metadata[tier]', params.tier);
+      formBody.append('metadata[autoRenew]', 'true');
+      formBody.append('subscription_data[metadata][type]', 'merchant_subscription');
+      formBody.append('subscription_data[metadata][merchantId]', params.merchantId);
+      formBody.append('subscription_data[metadata][tier]', params.tier);
+      if (params.customerEmail) {
+        formBody.append('customer_email', params.customerEmail);
+      }
+
+      const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${stripeSecret}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: formBody.toString(),
+      });
+
+      const data = (await res.json()) as { id?: string; url?: string; error?: { message?: string } };
+      if (!res.ok || !data.id || !data.url) {
+        return {
+          success: false,
+          provider: 'stripe',
+          mode: 'live',
+          recurringSupported: true,
+          intentId: '',
+          status: 'pending',
+          error: data.error?.message || `Stripe subscription checkout error (${res.status})`,
+        };
+      }
+
+      hostedIntents.set(data.id, {
+        intentId: data.id,
+        kind: 'subscription',
+        merchantId: params.merchantId,
+        targetTier: params.tier,
+        autoRenew: params.autoRenew,
+        provider: 'stripe',
+        status: 'pending',
+        amountFils: params.amountFils,
+        currency: 'AED',
+        paymentMethod: 'credit_card',
+        redirectUrl: data.url,
+        message: `Flaster ${tierLabel} Subscription`,
+        createdAt: new Date().toISOString(),
+        testMode: false,
+      });
+
+      return {
+        success: true,
+        provider: 'stripe',
+        mode: 'live',
+        recurringSupported: true,
+        intentId: data.id,
+        redirectUrl: data.url,
+        status: 'pending',
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        success: false,
+        provider: 'stripe',
+        mode: 'live',
+        recurringSupported: true,
+        intentId: '',
+        status: 'pending',
+        error: `تعذر الاتصال ببوابة Stripe: ${msg}`,
+      };
+    }
+  }
+
+  // 3. Sandbox Preview Mode (strictly only when neither Ziina nor Stripe token is configured)
+  const sandboxId = `SUB-SANDBOX-${crypto.randomBytes(5).toString('hex').toUpperCase()}`;
+  hostedIntents.set(sandboxId, {
+    intentId: sandboxId,
+    kind: 'subscription',
+    merchantId: params.merchantId,
+    targetTier: params.tier,
+    autoRenew: params.autoRenew,
+    provider: 'sandbox',
+    status: 'pending',
+    amountFils: params.amountFils,
+    currency: 'AED',
+    paymentMethod: 'credit_card',
+    message: `Flaster ${tierLabel} Subscription`,
+    createdAt: new Date().toISOString(),
+    testMode: true,
+  });
+
+  return {
+    success: true,
+    provider: 'sandbox',
+    mode: 'sandbox',
+    recurringSupported: true,
+    intentId: sandboxId,
+    status: 'pending',
+  };
+}
+
+/**
+ * Verifies a subscription payment intent (directly with Ziina/Stripe when live, or sandbox strictly when unconfigured)
+ * and activates the partner's new subscription tier immediately.
+ */
+export async function verifyAndActivateSubscriptionIntent(params: {
+  intentId: string;
+  merchantId?: string;
+  callerRole: 'admin' | 'merchant';
+  fallbackTier?: SubscriptionTierId;
+}): Promise<{
+  success: boolean;
+  paid: boolean;
+  forbidden?: boolean;
+  merchant?: MerchantPartner;
+  provider?: 'ziina' | 'stripe' | 'sandbox';
+  error?: string;
+}> {
+  const cleanIntentId = (params.intentId || '').trim();
+  if (!cleanIntentId || cleanIntentId.length > 160) {
+    return { success: false, paid: false, error: 'Invalid subscription intentId' };
+  }
+
+  const record = hostedIntents.get(cleanIntentId);
+  const gateway = getPaymentGatewayConfig();
+
+  // Strictly enforce merchant isolation
+  if (params.callerRole === 'merchant') {
+    if (!params.merchantId) {
+      return { success: false, paid: false, forbidden: true, error: 'Unauthorized merchant context' };
+    }
+    if (record?.merchantId && record.merchantId !== params.merchantId) {
+      return {
+        success: false,
+        paid: false,
+        forbidden: true,
+        error: 'Forbidden: لا يمكنك تفعيل اشتراك يخص متجراً آخر.',
+      };
+    }
+  }
+
+  // Sandbox confirmation strictly blocked whenever a live gateway is active
+  if (cleanIntentId.startsWith('SUB-SANDBOX-') || record?.provider === 'sandbox') {
+    if (gateway.hasLiveGateway) {
+      return {
+        success: false,
+        paid: false,
+        forbidden: true,
+        error: 'الدفع التجريبي معطّل أثناء تفعيل بوابة الدفع الحقيقية.',
+      };
+    }
+    if (!record || record.kind !== 'subscription' || !record.merchantId || !record.targetTier) {
+      return { success: false, paid: false, error: 'طلب الاشتراك التجريبي غير موجود أو منتهي الصلاحية.' };
+    }
+    record.status = 'completed';
+    record.verifiedAt = new Date().toISOString();
+    hostedIntents.set(cleanIntentId, record);
+
+    const activated = await activateMerchantSubscription({
+      merchantId: record.merchantId,
+      tier: record.targetTier,
+      paymentId: cleanIntentId,
+      amountAed: filsToAed(record.amountFils),
+      provider: 'sandbox',
+      autoRenew: record.autoRenew,
+    });
+    if (!activated.success || !activated.merchant) {
+      return { success: false, paid: false, error: activated.error || 'Failed to activate tier' };
+    }
+    return { success: true, paid: true, merchant: activated.merchant, provider: 'sandbox' };
+  }
+
+  // Live Ziina / Stripe verification directly against provider API (never trust client return URL alone)
+  const verification = await verifyHostedPaymentIntent(cleanIntentId);
+  if (!verification.success || !verification.paid) {
+    return {
+      success: false,
+      paid: false,
+      error: verification.error || 'لم يتم تأكيد اكتمال دفع الاشتراك لدى البوابة بعد.',
+    };
+  }
+
+  const targetMerchantId = record?.merchantId || params.merchantId;
+  const targetTier = record?.targetTier || params.fallbackTier;
+  if (!targetMerchantId || !targetTier) {
+    return {
+      success: false,
+      paid: false,
+      error: 'تعذر مطابقة المتجر أو الباقة المرتبطة بعملية الدفع.',
+    };
+  }
+
+  const planPriceAed =
+    record?.amountFils != null
+      ? filsToAed(record.amountFils)
+      : getPlatformSettings().subscriptionPlans?.[targetTier]?.priceAed || 0;
+
+  const activated = await activateMerchantSubscription({
+    merchantId: targetMerchantId,
+    tier: targetTier,
+    paymentId: cleanIntentId,
+    amountAed: planPriceAed,
+    provider: verification.provider === 'stripe' ? 'stripe' : 'ziina',
+    autoRenew: record?.autoRenew,
+  });
+
+  if (!activated.success || !activated.merchant) {
+    return { success: false, paid: true, error: activated.error || 'Failed to activate subscription' };
+  }
+
+  return {
+    success: true,
+    paid: true,
+    merchant: activated.merchant,
+    provider: verification.provider,
+  };
+}
+
+/**
+ * Verifies a hosted Ziina/Stripe subscription checkout upon redirect return.
+ * Security: Strictly rejects sandbox intents; relies exclusively on server-bound
+ * intent metadata (merchantId, targetTier, autoRenew) and direct provider API verification.
+ */
+export async function verifySubscriptionReturnIntent(intentId: string): Promise<{
+  success: boolean;
+  paid: boolean;
+  merchant?: MerchantPartner;
+  provider?: 'ziina' | 'stripe';
+  error?: string;
+}> {
+  const cleanIntentId = (intentId || '').trim();
+  if (!cleanIntentId || cleanIntentId.length > 160 || cleanIntentId.startsWith('SUB-SANDBOX-')) {
+    return { success: false, paid: false, error: 'معرف عملية الدفع غير صالح.' };
+  }
+
+  const record = hostedIntents.get(cleanIntentId);
+  if (!record || record.kind !== 'subscription' || !record.merchantId || !record.targetTier) {
+    return { success: false, paid: false, error: 'تعذر العثور على طلب الاشتراك المطابق على الخادم.' };
+  }
+  if (record.provider === 'sandbox') {
+    return { success: false, paid: false, error: 'الدفع التجريبي يتطلب تأكيداً داخل جلسة المتجر.' };
+  }
+
+  const verification = await verifyHostedPaymentIntent(cleanIntentId);
+  if (!verification.success || !verification.paid) {
+    return {
+      success: false,
+      paid: false,
+      error: verification.error || 'لم يتم تأكيد اكتمال الدفع لدى البوابة بعد.',
+    };
+  }
+
+  const provider: 'ziina' | 'stripe' = verification.provider === 'stripe' ? 'stripe' : 'ziina';
+
+  // If Stripe checkout created a recurring subscription, record it server-side and cancel any prior tier subscription
+  if (provider === 'stripe') {
+    const stripeSecret = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (stripeSecret) {
+      try {
+        const sRes = await fetch(
+          `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(cleanIntentId)}`,
+          { headers: { Authorization: `Bearer ${stripeSecret}` } }
+        );
+        if (sRes.ok) {
+          const session = (await sRes.json()) as { subscription?: string; customer?: string };
+          if (session.subscription) {
+            await cancelPreviousStripeSubscriptionIfDifferent(record.merchantId, session.subscription);
+            await saveMerchantBillingProviderRecord({
+              merchantId: record.merchantId,
+              tier: record.targetTier,
+              stripeSubscriptionId: session.subscription,
+              stripeCustomerId: typeof session.customer === 'string' ? session.customer : undefined,
+              autoRenew: true,
+            });
+          }
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+  }
+
+  const activated = await activateMerchantSubscription({
+    merchantId: record.merchantId,
+    tier: record.targetTier,
+    paymentId: cleanIntentId,
+    amountAed: filsToAed(record.amountFils),
+    provider,
+    autoRenew: true,
+  });
+
+  if (!activated.success || !activated.merchant) {
+    return { success: false, paid: true, error: activated.error || 'Failed to activate subscription' };
+  }
+
+  return {
+    success: true,
+    paid: true,
+    merchant: activated.merchant,
+    provider,
+  };
+}
+
+/**
+ * Stops monthly auto-renewal for a partner store.
+ * When Stripe is active and a recurring subscription exists, marks it cancel_at_period_end=true on Stripe.
+ */
+export async function cancelMerchantRecurringSubscription(params: {
+  merchantId: string;
+}): Promise<{ success: boolean; merchant?: MerchantPartner; error?: string }> {
+  const { merchantId } = params;
+  if (!merchantId) return { success: false, error: 'merchantId is required' };
+
+  const stripeSecret = (process.env.STRIPE_SECRET_KEY || '').trim();
+  const billingRec = await getMerchantBillingProviderRecord(merchantId);
+
+  if (stripeSecret && billingRec?.stripeSubscriptionId) {
+    try {
+      const body = new URLSearchParams();
+      body.append('cancel_at_period_end', 'true');
+      await fetch(
+        `https://api.stripe.com/v1/subscriptions/${encodeURIComponent(billingRec.stripeSubscriptionId)}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${stripeSecret}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: body.toString(),
+        }
+      );
+    } catch {
+      // Proceed to update Firestore state cleanly
+    }
+  }
+
+  return cancelMerchantSubscription({ merchantId });
 }
 
 /**

@@ -4,6 +4,8 @@ import {
   getMerchantSettlementStatement,
   calculateOrderFinancials,
   updateMerchantCommissionRate,
+  updateMerchantSubscriptionTier,
+  updateMerchantOpenStatus,
   getCommissionAuditLogs,
   getPlatformSettings,
   updatePlatformSettings,
@@ -162,7 +164,16 @@ router.get('/settings', (_req, res) => {
  */
 router.post('/settings', requireAdminAuth, async (req, res) => {
   try {
-    const { trn, supportPhoneE164, defaultCommissionPercent, businessName, updatedBy } = req.body || {};
+    const {
+      trn,
+      supportPhoneE164,
+      defaultCommissionPercent,
+      businessName,
+      businessNameEn,
+      businessNameAr,
+      subscriptionPlans,
+      updatedBy,
+    } = req.body || {};
     const caller = (req as express.Request & { caller?: { email?: string; uid?: string } }).caller;
     const result = await updatePlatformSettings(
       {
@@ -171,6 +182,9 @@ router.post('/settings', requireAdminAuth, async (req, res) => {
         defaultCommissionPercent:
           defaultCommissionPercent !== undefined ? Number(defaultCommissionPercent) : undefined,
         businessName,
+        businessNameEn,
+        businessNameAr,
+        subscriptionPlans,
       },
       caller?.email || caller?.uid || updatedBy || 'admin'
     );
@@ -179,6 +193,62 @@ router.post('/settings', requireAdminAuth, async (req, res) => {
       return res.status(400).json(result);
     }
 
+    return res.json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: errorMsg });
+  }
+});
+
+/**
+ * 8. POST /api/finance/merchants/:merchantId/tier (Admin only)
+ */
+router.post('/merchants/:merchantId/tier', requireAdminAuth, async (req, res) => {
+  try {
+    const { merchantId } = req.params;
+    const { tier } = req.body || {};
+    const caller = (req as express.Request & { caller?: { email?: string; uid?: string } }).caller;
+    const result = await updateMerchantSubscriptionTier({
+      merchantId,
+      tier,
+      changedBy: caller?.email || caller?.uid || 'admin',
+    });
+    if (!result.success) {
+      return res.status(400).json(result);
+    }
+    return res.json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: errorMsg });
+  }
+});
+
+/**
+ * 9. POST /api/finance/merchants/:merchantId/open-status (Owning Merchant or Admin)
+ */
+router.post('/merchants/:merchantId/open-status', requireMerchantOrAdminAuth, async (req, res) => {
+  try {
+    const { merchantId } = req.params;
+    const { isOpen } = req.body || {};
+    const caller = (req as express.Request & { caller?: { role: string; merchantId?: string } }).caller;
+    if (caller?.role === 'merchant') {
+      if (!caller.merchantId || caller.merchantId !== merchantId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: لا يمكنك تغيير حالة الفتح والإغلاق لمطعم آخر',
+        });
+      }
+    }
+    if (typeof isOpen !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        error: 'isOpen boolean is required',
+      });
+    }
+    const result = await updateMerchantOpenStatus({
+      merchantId: caller?.role === 'merchant' ? caller.merchantId! : merchantId,
+      isOpen,
+    });
     return res.json(result);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);

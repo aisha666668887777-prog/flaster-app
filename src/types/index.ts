@@ -12,6 +12,8 @@ export type Category =
   | 'cafe'
   | 'grocery';
 
+export type OfferSection = 'surplus' | 'discounted';
+
 export type FulfillmentType = 'pickup' | 'delivery';
 
 export type OrderWorkflowStatus =
@@ -74,8 +76,10 @@ export interface SurplusItem {
     addressAr: string;
     lat: number;
     lng: number;
+    isOpen?: boolean;
   };
   category: Category;
+  offerType?: OfferSection;
   imageUrl: string;
   discountPercent: number;
   originalPrice: number; // Display AED
@@ -144,6 +148,11 @@ export interface Order {
   pointsDiscountFils?: number;
   vatFils?: number;
   totalFils?: number;
+  // Historical commission snapshot frozen at order creation time (never changes retroactively)
+  commissionPercentAtOrder?: number;
+  platformCommissionFils?: number;
+  merchantEarningsFils?: number;
+  subscriptionTierAtOrder?: 'normal' | 'pro' | 'max' | 'custom';
   // Display AED fields
   totalAed: number;
   serviceFeeAed?: number;
@@ -183,6 +192,7 @@ export interface MerchantListing {
   merchantNameAr?: string;
   neighborhood?: string;
   category: Category;
+  offerType?: OfferSection;
   imageUrl?: string;
   stock: number;
   initialStock: number;
@@ -209,7 +219,16 @@ export interface MerchantPartner {
   category: Category;
   neighborhood: string;
   neighborhoodAr: string;
-  commissionPercent: number; // Validated 0–50%
+  commissionPercent: number; // Validated 0–100%
+  subscriptionTier?: 'normal' | 'pro' | 'max' | 'custom';
+  subscriptionStatus?: 'active' | 'pending' | 'cancelled' | 'expired';
+  subscriptionStartedAt?: string;
+  subscriptionRenewsAt?: string;
+  autoRenew?: boolean;
+  lastSubscriptionPaymentId?: string;
+  lastSubscriptionAmountAed?: number;
+  subscriptionPaymentProvider?: 'ziina' | 'stripe' | 'sandbox' | 'admin';
+  isOpen?: boolean; // Restaurant open/closed toggle controlled by merchant
   isVerified: boolean;
   totalSalesAed: number;
   totalSalesFils?: number;
@@ -318,6 +337,7 @@ export interface FirestoreSurplusItem {
   descriptionEn?: string;
   descriptionAr?: string;
   category: Category;
+  offerType?: OfferSection;
   imageUrl?: string;
   originalPriceFils: number;
   discountedPriceFils: number;

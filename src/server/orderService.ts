@@ -21,6 +21,8 @@ import {
   calculateOrderFinancials,
   getNextSequentialInvoiceNumber,
   getMerchantCommissionPercent,
+  getMerchantSubscriptionTier,
+  isMerchantStoreOpen,
 } from './financeService.ts';
 import { registerPaymentWebhookOrderSync } from './paymentService.ts';
 
@@ -86,6 +88,10 @@ export interface StoredServerOrder {
   pointsRedeemed: number;
   vatFils: number;
   totalFils: number;
+  commissionPercentAtOrder?: number;
+  platformCommissionFils?: number;
+  merchantEarningsFils?: number;
+  subscriptionTierAtOrder?: 'normal' | 'pro' | 'max' | 'custom';
   fulfillmentType: FulfillmentType;
   paymentMethod: 'apple_pay' | 'credit_card' | 'pickup_cash';
   paymentStatus?: 'paid' | 'pending_cash' | 'sandbox_paid' | 'failed' | 'refunded';
@@ -242,6 +248,10 @@ function toUiOrder(stored: StoredServerOrder): Order {
     totalFils: stored.totalFils,
     vatFils: stored.vatFils,
     vatAed: filsToAed(stored.vatFils),
+    commissionPercentAtOrder: stored.commissionPercentAtOrder,
+    platformCommissionFils: stored.platformCommissionFils,
+    merchantEarningsFils: stored.merchantEarningsFils,
+    subscriptionTierAtOrder: stored.subscriptionTierAtOrder,
     item: stored.item,
     quantity: stored.quantity || 1,
     totalAed: filsToAed(stored.totalFils),
@@ -334,6 +344,25 @@ export async function getAllOrdersSynced(filter?: {
           pointsRedeemed: Number(data.pointsRedeemed || 0),
           vatFils: Number(data.vatFils || calculateIncludedVatFils(totalFils)),
           totalFils,
+          commissionPercentAtOrder:
+            typeof data.commissionPercentAtOrder === 'number'
+              ? Number(data.commissionPercentAtOrder)
+              : undefined,
+          platformCommissionFils:
+            typeof data.platformCommissionFils === 'number'
+              ? Math.round(Number(data.platformCommissionFils))
+              : undefined,
+          merchantEarningsFils:
+            typeof data.merchantEarningsFils === 'number'
+              ? Math.round(Number(data.merchantEarningsFils))
+              : undefined,
+          subscriptionTierAtOrder:
+            data.subscriptionTierAtOrder === 'normal' ||
+            data.subscriptionTierAtOrder === 'pro' ||
+            data.subscriptionTierAtOrder === 'max' ||
+            data.subscriptionTierAtOrder === 'custom'
+              ? data.subscriptionTierAtOrder
+              : undefined,
           fulfillmentType: 'pickup',
           paymentMethod:
             (data.paymentMethod as 'apple_pay' | 'credit_card' | 'pickup_cash') || 'apple_pay',
@@ -877,6 +906,28 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     };
   }
 
+  // Verify store is currently Open (not manually closed by merchant)
+  let merchantOpen = isMerchantStoreOpen(merchantId);
+  try {
+    const merchantSnap = await adminDb.collection('merchants').doc(merchantId).get();
+    if (merchantSnap.exists) {
+      const mData = merchantSnap.data() as { isOpen?: boolean };
+      if (mData && mData.isOpen === false) {
+        merchantOpen = false;
+      } else if (mData && mData.isOpen === true) {
+        merchantOpen = true;
+      }
+    }
+  } catch {
+    // Use in-memory open status fallback
+  }
+  if (!merchantOpen) {
+    return {
+      success: false,
+      error: 'STORE_CLOSED: عذراً، هذا المتجر مغلق حالياً ولا يستقبل طلبات جديدة.',
+    };
+  }
+
   const orderId = `FLS-ORD-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const invoiceNumber = getNextSequentialInvoiceNumber();
   const rawPickupCode = String(crypto.randomInt(100000, 1000000));
@@ -986,6 +1037,7 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
   const deliveryFeeFils = 0;
   const serviceFeeFils = CUSTOMER_SERVICE_FEE_FILS * Math.max(1, totalQuantity);
   const commissionPercent = getMerchantCommissionPercent(merchantId);
+  const subscriptionTierAtOrder = getMerchantSubscriptionTier(merchantId);
   const platformCommissionFils = Math.round((subtotalFils * commissionPercent) / 100);
   const merchantEarningsFils = subtotalFils - platformCommissionFils;
 
@@ -1047,6 +1099,10 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     pointsRedeemed: actuallyRedeemedPoints,
     vatFils,
     totalFils,
+    commissionPercentAtOrder: commissionPercent,
+    platformCommissionFils,
+    merchantEarningsFils,
+    ...(subscriptionTierAtOrder ? { subscriptionTierAtOrder } : {}),
     fulfillmentType: effectiveFulfillmentType,
     paymentMethod,
     paymentStatus: resolvedPaymentStatus,
@@ -1096,8 +1152,10 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
         subtotalFils,
         serviceFeeFils,
         deliveryFeeFils: 0,
+        commissionPercentAtOrder: commissionPercent,
         platformCommissionFils,
         merchantEarningsFils,
+        ...(subscriptionTierAtOrder ? { subscriptionTierAtOrder } : {}),
         pointsRedeemed: actuallyRedeemedPoints,
         pointsDiscountFils,
         platformLoyaltyExpenseFils: pointsDiscountFils,

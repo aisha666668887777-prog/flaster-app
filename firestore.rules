@@ -132,7 +132,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'code', 'invoiceNumber', 'customerId', 'customerName', 'customerPhone', 'deliveryAddress',
           'merchantId', 'items', 'itemSnapshot', 'subtotalFils', 'serviceFeeFils', 'deliveryFeeFils',
-          'platformCommissionFils', 'merchantEarningsFils', 'pointsDiscountFils', 'pointsRedeemed',
+          'platformCommissionFils', 'merchantEarningsFils', 'commissionPercentAtOrder', 'subscriptionTierAtOrder',
+          'pointsDiscountFils', 'pointsRedeemed',
           'platformLoyaltyExpenseFils', 'vatFils', 'totalFils', 'status', 'workflowStatus',
           'fulfillmentType', 'paymentMethod', 'paymentStatus', 'paymentTransactionId', 'paymentGateway',
           'refundStatus', 'refundReason', 'refundedAt', 'merchantNotes', 'cancellationReason',
@@ -145,6 +146,10 @@ service cloud.firestore {
         (!('subtotalFils' in data) || (data.subtotalFils is int && data.subtotalFils >= 0)) &&
         (!('serviceFeeFils' in data) || (data.serviceFeeFils is int && data.serviceFeeFils >= 0)) &&
         (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils == 0)) &&
+        (!('platformCommissionFils' in data) || (data.platformCommissionFils is int && data.platformCommissionFils >= 0)) &&
+        (!('merchantEarningsFils' in data) || (data.merchantEarningsFils is int && data.merchantEarningsFils >= 0)) &&
+        (!('commissionPercentAtOrder' in data) || (data.commissionPercentAtOrder is number && data.commissionPercentAtOrder >= 0 && data.commissionPercentAtOrder <= 100)) &&
+        (!('subscriptionTierAtOrder' in data) || data.subscriptionTierAtOrder in ['normal', 'pro', 'max', 'custom']) &&
         (!('pointsDiscountFils' in data) || (data.pointsDiscountFils is int && data.pointsDiscountFils >= 0)) &&
         (!('pointsRedeemed' in data) || (data.pointsRedeemed is int && data.pointsRedeemed >= 0)) &&
         (!('vatFils' in data) || (data.vatFils is int && data.vatFils >= 0)) &&
@@ -161,7 +166,7 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'merchantId', 'titleEn', 'titleAr', 'originalPriceFils', 'discountedPriceFils', 'stockRemaining', 'status', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'merchantId', 'merchantName', 'merchantNameAr', 'titleEn', 'titleAr',
-          'descriptionEn', 'descriptionAr', 'category', 'imageUrl', 'originalPriceFils',
+          'descriptionEn', 'descriptionAr', 'category', 'offerType', 'imageUrl', 'originalPriceFils',
           'discountedPriceFils', 'initialStock', 'stockRemaining', 'pickupStart', 'pickupEnd',
           'pickupDate', 'expiryTime', 'allergens', 'ingredients', 'isHalal', 'co2SavedKg',
           'status', 'createdAt', 'updatedAt'
@@ -174,6 +179,7 @@ service cloud.firestore {
         data.discountedPriceFils is int && data.discountedPriceFils >= 1 &&
         data.discountedPriceFils <= data.originalPriceFils &&
         data.stockRemaining is int && data.stockRemaining >= 0 &&
+        (!('offerType' in data) || data.offerType in ['surplus', 'discounted']) &&
         (!('expiryTime' in data) || (data.expiryTime is string && data.expiryTime.size() <= 64)) &&
         (!('allergens' in data) || (data.allergens is string && data.allergens.size() <= 500)) &&
         (!('ingredients' in data) || (data.ingredients is string && data.ingredients.size() <= 1000)) &&
@@ -186,14 +192,25 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'nameAr', 'commissionPercent', 'isVerified', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'username', 'disabled', 'name', 'nameAr', 'category', 'neighborhood', 'neighborhoodAr',
-          'commissionPercent', 'isVerified', 'totalSalesFils', 'totalSalesAed',
+          'commissionPercent', 'subscriptionTier', 'subscriptionStatus', 'subscriptionStartedAt',
+          'subscriptionRenewsAt', 'autoRenew', 'lastSubscriptionPaymentId', 'lastSubscriptionAmountAed',
+          'subscriptionPaymentProvider', 'isOpen', 'isVerified', 'totalSalesFils', 'totalSalesAed',
           'activeListingsCount', 'rating', 'phone', 'iban', 'lat', 'lng',
           'address', 'addressAr', 'avatar', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 160 &&
-        data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 50 &&
+        data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100 &&
+        (!('subscriptionTier' in data) || data.subscriptionTier in ['normal', 'pro', 'max', 'custom']) &&
+        (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'pending', 'cancelled', 'expired']) &&
+        (!('subscriptionStartedAt' in data) || (data.subscriptionStartedAt is string && data.subscriptionStartedAt.size() <= 64)) &&
+        (!('subscriptionRenewsAt' in data) || (data.subscriptionRenewsAt is string && data.subscriptionRenewsAt.size() <= 64)) &&
+        (!('autoRenew' in data) || data.autoRenew is bool) &&
+        (!('lastSubscriptionPaymentId' in data) || (data.lastSubscriptionPaymentId is string && data.lastSubscriptionPaymentId.size() <= 160)) &&
+        (!('lastSubscriptionAmountAed' in data) || (data.lastSubscriptionAmountAed is number && data.lastSubscriptionAmountAed >= 0)) &&
+        (!('subscriptionPaymentProvider' in data) || data.subscriptionPaymentProvider in ['ziina', 'stripe', 'sandbox', 'admin']) &&
+        (!('isOpen' in data) || data.isOpen is bool) &&
         data.isVerified is bool &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
@@ -204,8 +221,8 @@ service cloud.firestore {
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.merchantId is string && data.merchantId.size() >= 1 && data.merchantId.size() <= 128 &&
         data.changedBy is string && data.changedBy.size() >= 1 && data.changedBy.size() <= 200 &&
-        data.oldValue is number && data.oldValue >= 0 && data.oldValue <= 50 &&
-        data.newValue is number && data.newValue >= 0 && data.newValue <= 50 &&
+        data.oldValue is number && data.oldValue >= 0 && data.oldValue <= 100 &&
+        data.newValue is number && data.newValue >= 0 && data.newValue <= 100 &&
         data.timestamp is string && data.timestamp.size() <= 64;
     }
 
@@ -214,12 +231,13 @@ service cloud.firestore {
         data.keys().hasOnly([
           'businessName', 'businessNameEn', 'businessNameAr', 'trn', 'supportPhoneE164',
           'supportWhatsappDigits', 'supportEmail', 'vatRatePercent', 'defaultCommissionPercent',
-          'sequentialInvoiceCounter', 'updatedBy', 'updatedAt'
+          'sequentialInvoiceCounter', 'subscriptionPlans', 'updatedBy', 'updatedAt'
         ]) &&
         data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
         (!('trn' in data) || (data.trn is string && data.trn.size() <= 32)) &&
         data.supportPhoneE164 is string && data.supportPhoneE164.size() >= 8 && data.supportPhoneE164.size() <= 32 &&
-        data.defaultCommissionPercent is number && data.defaultCommissionPercent >= 0 && data.defaultCommissionPercent <= 50 &&
+        data.defaultCommissionPercent is number && data.defaultCommissionPercent >= 0 && data.defaultCommissionPercent <= 100 &&
+        (!('subscriptionPlans' in data) || data.subscriptionPlans is map) &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
@@ -376,7 +394,12 @@ service cloud.firestore {
       allow get: if isValidId(merchantId);
       allow list: if resource.data.isVerified in [true, false];
       allow create: if isValidId(merchantId) && isAdmin() && isValidMerchant(incoming());
-      allow update: if isValidId(merchantId) && isValidMerchant(incoming()) && isAdmin();
+      allow update: if isValidId(merchantId) && isValidMerchant(incoming()) && (
+        isAdmin() ||
+        ((isMerchantFor(merchantId) || isMerchantDocOwner(merchantId)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isOpen', 'updatedAt']) &&
+          incoming().isOpen is bool)
+      );
       allow delete: if isValidId(merchantId) && isAdmin();
     }
 
@@ -421,6 +444,10 @@ service cloud.firestore {
 
     // Server-Only Security Collections (Never directly readable/writable from client browsers)
     match /merchant_credentials/{docId} {
+      allow read, write: if false;
+    }
+
+    match /merchant_subscriptions/{docId} {
       allow read, write: if false;
     }
 

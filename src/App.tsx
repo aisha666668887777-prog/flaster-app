@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   Language, 
   Category, 
+  OfferSection,
   SurplusItem, 
   CartItem, 
   Order, 
@@ -83,6 +84,7 @@ import { SocialMediaKitModal } from './components/SocialMediaKitModal';
 import { RestaurantPartnerModal } from './components/RestaurantPartnerModal';
 import { SocialLinksRewardsBanner } from './components/SocialLinksRewardsBanner';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
+import { WebsiteQRModal } from './components/WebsiteQRModal';
 import { 
   Leaf, 
   ShieldCheck, 
@@ -92,7 +94,9 @@ import {
   Share2,
   Download,
   Sparkles,
-  Clock
+  Clock,
+  Tag,
+  LayoutGrid
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import flasterLogoImg from './assets/images/flaster_new_icon_1795639863426.jpg';
@@ -103,6 +107,7 @@ export default function App() {
   const [viewMode, setViewMode] = useState<'consumer' | 'merchant' | 'admin'>('consumer');
   const [selectedLocation, setSelectedLocation] = useState<string>('region-all');
   const [selectedCategory, setSelectedCategory] = useState<Category>('all');
+  const [selectedOfferSection, setSelectedOfferSection] = useState<'all' | OfferSection>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterExpiringOnly, setFilterExpiringOnly] = useState<boolean>(false);
   const [isMapView, setIsMapView] = useState<boolean>(false);
@@ -110,7 +115,32 @@ export default function App() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const [isSocialMediaKitOpen, setIsSocialMediaKitOpen] = useState<boolean>(false);
   const [isPartnerModalOpen, setIsPartnerModalOpen] = useState<boolean>(false);
+  const [isWebsiteQROpen, setIsWebsiteQROpen] = useState<boolean>(false);
   const [isLegalConsentOpen, setIsLegalConsentOpen] = useState<boolean>(() => !localStorage.getItem('flaster_legal_accepted'));
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('flaster_dark_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('flaster_dark_mode', String(isDarkMode));
+      if (isDarkMode) {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+    } catch {
+      // ignore
+    }
+  }, [isDarkMode]);
+
+  const handleToggleDarkMode = () => {
+    setIsDarkMode((prev) => !prev);
+  };
 
   // Dynamic Regions & Categories fetched from database
   const [regions, setRegions] = useState<DynamicRegion[]>([]);
@@ -169,6 +199,52 @@ export default function App() {
     setMerchantPartners((prev) =>
       prev.map((m) => (m.id === merchantId ? { ...m, commissionPercent: newRate } : m))
     );
+  };
+
+  const handleUpdateMerchantTier = (
+    merchantId: string,
+    tier: 'normal' | 'pro' | 'max' | 'custom',
+    effectiveCommission: number
+  ) => {
+    setMerchantPartners((prev) =>
+      prev.map((m) =>
+        m.id === merchantId
+          ? { ...m, subscriptionTier: tier, commissionPercent: effectiveCommission }
+          : m
+      )
+    );
+  };
+
+  const handleMerchantSubscriptionUpdated = (updatedMerchant: MerchantPartner) => {
+    setMerchantPartners((prev) => {
+      const exists = prev.some((m) => m.id === updatedMerchant.id);
+      if (!exists) return [updatedMerchant, ...prev];
+      return prev.map((m) =>
+        m.id === updatedMerchant.id ? { ...m, ...updatedMerchant } : m
+      );
+    });
+  };
+
+  const handleToggleMerchantOpen = (merchantId: string, isOpen: boolean) => {
+    setMerchantPartners((prev) =>
+      prev.map((m) => (m.id === merchantId ? { ...m, isOpen } : m))
+    );
+    setItems((prev) =>
+      prev.map((it) =>
+        it.merchant.id === merchantId ? { ...it, merchant: { ...it.merchant, isOpen } } : it
+      )
+    );
+  };
+
+  const isItemStoreClosed = (item: SurplusItem): boolean => {
+    if (item.merchant.isOpen === false) return true;
+    const matched = merchantPartners.find(
+      (m) =>
+        (item.merchant.id && m.id === item.merchant.id) ||
+        m.name === item.merchant.name ||
+        m.nameAr === item.merchant.nameAr
+    );
+    return matched ? matched.isOpen === false : false;
   };
 
   const handleAddPartnerStore = (newPartner: MerchantPartner, newItem?: SurplusItem) => {
@@ -573,6 +649,16 @@ export default function App() {
 
   // Quick Add Item
   const handleQuickAdd = (item: SurplusItem) => {
+    if (isItemStoreClosed(item)) {
+      setLiveNotification({
+        title: lang === 'ar' ? 'المتجر مغلق حالياً' : 'Store Currently Closed',
+        body: lang === 'ar'
+          ? 'عذراً، هذا المتجر مغلق حالياً ولا يستقبل طلبات جديدة.'
+          : 'Sorry, this store is currently closed and not accepting orders.',
+      });
+      setTimeout(() => setLiveNotification(null), 4000);
+      return;
+    }
     setCartItems((prev) => {
       const existing = prev.find((ci) => ci.item.id === item.id);
       if (existing) {
@@ -587,6 +673,16 @@ export default function App() {
 
   // Add with specific quantity from Modal
   const handleAddToCartWithQty = (item: SurplusItem, quantity: number) => {
+    if (isItemStoreClosed(item)) {
+      setLiveNotification({
+        title: lang === 'ar' ? 'المتجر مغلق حالياً' : 'Store Currently Closed',
+        body: lang === 'ar'
+          ? 'عذراً، هذا المتجر مغلق حالياً ولا يستقبل طلبات جديدة.'
+          : 'Sorry, this store is currently closed and not accepting orders.',
+      });
+      setTimeout(() => setLiveNotification(null), 4000);
+      return;
+    }
     setCartItems((prev) => {
       const existing = prev.find((ci) => ci.item.id === item.id);
       if (existing) {
@@ -602,6 +698,16 @@ export default function App() {
 
   // Initiate Direct Checkout from modal or map
   const handleInitiateDirectCheckout = (item: SurplusItem, quantity: number = 1) => {
+    if (isItemStoreClosed(item)) {
+      setLiveNotification({
+        title: lang === 'ar' ? 'المتجر مغلق حالياً' : 'Store Currently Closed',
+        body: lang === 'ar'
+          ? 'عذراً، هذا المتجر مغلق حالياً ولا يستقبل طلبات جديدة.'
+          : 'Sorry, this store is currently closed and not accepting orders.',
+      });
+      setTimeout(() => setLiveNotification(null), 4000);
+      return;
+    }
     setCheckoutItems([{ item, quantity }]);
     setSelectedItem(null);
     setIsPaymentOpen(true);
@@ -766,6 +872,20 @@ export default function App() {
               (idx === 0 && serverRes.success && serverRes.invoiceNumber) ||
               formatSequentialInvoiceNumber(seqNum);
 
+            const matchedPartner = merchantPartners.find(
+              (m) =>
+                (ci.item.merchant.id && m.id === ci.item.merchant.id) ||
+                m.name === ci.item.merchant.name ||
+                m.nameAr === ci.item.merchant.nameAr
+            );
+            const tierKey = matchedPartner?.subscriptionTier;
+            const frozenCommissionPercent =
+              tierKey && tierKey !== 'custom' && platformSettings.subscriptionPlans?.[tierKey]
+                ? platformSettings.subscriptionPlans[tierKey].commissionPercent
+                : matchedPartner?.commissionPercent ?? platformSettings.defaultCommissionPercent;
+            const frozenCommissionFils = Math.round((subtotalFils * frozenCommissionPercent) / 100);
+            const frozenMerchantEarningsFils = Math.max(0, subtotalFils - frozenCommissionFils);
+
             const newOrderObj: Order = {
               id: idx === 0 ? backendOrderId : `${backendOrderId}-${idx}`,
               code:
@@ -782,6 +902,10 @@ export default function App() {
               totalFils: finalPaidFils,
               vatFils,
               vatAed,
+              commissionPercentAtOrder: frozenCommissionPercent,
+              platformCommissionFils: frozenCommissionFils,
+              merchantEarningsFils: frozenMerchantEarningsFils,
+              subscriptionTierAtOrder: tierKey,
               item: ci.item,
               quantity: ci.quantity,
               totalAed: finalPaid,
@@ -877,11 +1001,65 @@ export default function App() {
     await completeOrderCreation(checkoutItems, details);
   };
 
-  // Handle Return URL after Hosted Ziina / Stripe Payment Redirect
+  // Handle Return URL after Hosted Ziina / Stripe Payment Redirect (Orders & Partner Subscriptions)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const paymentStatusParam = params.get('payment_status');
+    const subPaymentParam = params.get('subscription_payment');
     const intentIdParam = params.get('intent_id');
+
+    if (subPaymentParam) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+
+      if (subPaymentParam === 'cancel' || subPaymentParam === 'failed') {
+        setLiveNotification({
+          title: lang === 'ar' ? '⚠️ تم إلغاء دفع الاشتراك' : '⚠️ Subscription Payment Cancelled',
+          body: lang === 'ar'
+            ? 'لم يتم خصم أي مبلغ ولم تتغير باقتك. يمكنك المحاولة مرة أخرى من بوابة الشركاء.'
+            : 'No charge was made and your plan remains unchanged. You can retry anytime from the Partner Portal.',
+        });
+        setTimeout(() => setLiveNotification(null), 6000);
+        return;
+      }
+
+      if (subPaymentParam === 'success' && intentIdParam) {
+        fetch(`/api/payments/subscription-return-verify/${encodeURIComponent(intentIdParam)}`)
+          .then((res) => res.json())
+          .then((data) => {
+            if (data.success && data.paid && data.merchant) {
+              handleMerchantSubscriptionUpdated(data.merchant);
+              const tierLabel = String(data.merchant.subscriptionTier || '').toUpperCase();
+              setLiveNotification({
+                title: lang === 'ar'
+                  ? `🎉 تم تفعيل باقة ${tierLabel} بنجاح!`
+                  : `🎉 ${tierLabel} Plan Activated!`,
+                body: lang === 'ar'
+                  ? 'تم استلام الدفع وتحديث باقة متجرك ونسبة العمولة ومزايا الباقة تلقائياً.'
+                  : 'Payment confirmed! Your store plan, commission rate, and perks are now active.',
+              });
+              setTimeout(() => setLiveNotification(null), 7000);
+            } else {
+              setLiveNotification({
+                title: lang === 'ar' ? '⚠️ جاري تأكيد اشتراكك' : '⚠️ Verifying Subscription',
+                body: data.error || (lang === 'ar'
+                  ? 'تعذر التحقق الفوري من دفع الاشتراك. يرجى مراجعة بوابة الشركاء بعد لحظات.'
+                  : 'Could not verify subscription payment immediately. Please check Partner Portal shortly.'),
+              });
+              setTimeout(() => setLiveNotification(null), 6500);
+            }
+          })
+          .catch(() => {
+            setLiveNotification({
+              title: lang === 'ar' ? '⚠️ تعذر التحقق من الاشتراك' : '⚠️ Subscription Verification Error',
+              body: lang === 'ar'
+                ? 'يرجى التحقق من اتصالك بالإنترنت ومراجعة باقتك داخل بوابة الشركاء.'
+                : 'Please check your connection and review your active plan in the Partner Portal.',
+            });
+            setTimeout(() => setLiveNotification(null), 6000);
+          });
+      }
+      return;
+    }
 
     if (!paymentStatusParam) return;
 
@@ -1313,6 +1491,7 @@ export default function App() {
         lng: activePartner?.lng ?? 55.9555,
       },
       category: newListingData.category,
+      offerType: newListingData.offerType === 'discounted' ? 'discounted' : 'surplus',
       imageUrl: newListingData.imageUrl,
       discountPercent: Math.max(
         5,
@@ -1385,6 +1564,7 @@ export default function App() {
             ar: updated.titleAr || updated.title || it.title.ar,
           },
           category: updated.category || it.category,
+          offerType: updated.offerType ?? it.offerType ?? 'surplus',
           imageUrl: updated.imageUrl || it.imageUrl,
           originalPrice: nextOriginal,
           discountedPrice: nextDiscounted,
@@ -1473,6 +1653,7 @@ export default function App() {
         merchantNameAr: it.merchant.nameAr,
         neighborhood: it.merchant.neighborhoodAr || it.merchant.neighborhood,
         category: it.category,
+        offerType: it.offerType === 'discounted' ? 'discounted' : 'surplus',
         originalPrice: it.originalPrice,
         discountedPrice: it.discountedPrice,
         stock: it.stockRemaining,
@@ -1509,11 +1690,50 @@ export default function App() {
     return [...fromFirestore, ...localExtras];
   }, [items, merchantListings, authenticatedMerchant, orders, pausedListingIds]);
 
+  // Live section counts for Consumer Marketplace tabs (Surplus vs Discounted Meals)
+  const offerSectionCounts = React.useMemo(() => {
+    let surplus = 0;
+    let discounted = 0;
+    for (const item of items) {
+      if (pausedListingIds.includes(item.id)) continue;
+      if (isSurplusItemExpired(item.expiryTime)) continue;
+      if (item.offerType === 'discounted') {
+        discounted += 1;
+      } else {
+        surplus += 1;
+      }
+    }
+    return { all: surplus + discounted, surplus, discounted };
+  }, [items, pausedListingIds]);
+
+  // Max-Tier Promotional Showcase items for the Main Homepage (strictly consumer-facing — zero subscription details shown)
+  const maxFeaturedItems = React.useMemo(() => {
+    const maxMerchantIds = new Set(
+      merchantPartners
+        .filter((m) => m.subscriptionTier === 'max' && m.isOpen !== false && !m.disabled)
+        .map((m) => m.id)
+    );
+    if (maxMerchantIds.size === 0) return [];
+    return items
+      .filter(
+        (item) =>
+          Boolean(item.merchant.id && maxMerchantIds.has(item.merchant.id)) &&
+          !pausedListingIds.includes(item.id) &&
+          !isSurplusItemExpired(item.expiryTime) &&
+          item.stockRemaining > 0
+      )
+      .slice(0, 8);
+  }, [items, merchantPartners, pausedListingIds]);
+
   // Filter items for Consumer Marketplace with Smart RAK Proximity Fallback (at least 10 closest stores)
   const filteredItems = React.useMemo(() => {
     const baseList = items.filter((item) => {
       if (pausedListingIds.includes(item.id)) return false;
       if (isSurplusItemExpired(item.expiryTime)) return false;
+      if (selectedOfferSection !== 'all') {
+        const itemSection: OfferSection = item.offerType === 'discounted' ? 'discounted' : 'surplus';
+        if (itemSection !== selectedOfferSection) return false;
+      }
       if (showFavoritesOnly && !favorites.includes(item.id)) return false;
       if (selectedCategory !== 'all') {
         const isDirectMatch = item.category === selectedCategory;
@@ -1564,14 +1784,14 @@ export default function App() {
 
     const otherItems = baseList.filter((item) => !exactMatches.includes(item));
     return [...exactMatches, ...otherItems].slice(0, Math.max(10, exactMatches.length));
-  }, [items, pausedListingIds, selectedLocation, regions, selectedCategory, showFavoritesOnly, favorites, filterExpiringOnly, searchQuery]);
+  }, [items, pausedListingIds, selectedOfferSection, selectedLocation, regions, selectedCategory, showFavoritesOnly, favorites, filterExpiringOnly, searchQuery]);
 
   const activeOrdersCount = orders.filter((o) => o.status === 'active').length;
   const rescuedMealsCount = orders.reduce((sum, o) => sum + o.quantity, 0);
   const totalSavedAed = orders.reduce((sum, o) => sum + (o.item.originalPrice - o.item.discountedPrice) * o.quantity, 0);
 
   return (
-    <div className="min-h-screen w-full max-w-full flex flex-col bg-[#FAF7F2] text-[#1C1917] selection:bg-[#DC2626] selection:text-white relative">
+    <div className="flaster-page-canvas min-h-screen w-full max-w-full flex flex-col bg-[#FAF7F2] text-[#1C1917] selection:bg-[#DC2626] selection:text-white relative transition-colors duration-200">
       <GlobalDomTranslator lang={lang} />
       
       {/* Floating Live Notification Alert Toast */}
@@ -1621,6 +1841,9 @@ export default function App() {
         onOpenAddresses={() => setIsAddressModalOpen(true)}
         onOpenFaq={() => setIsFaqModalOpen(true)}
         onOpenSupport={() => setIsSupportModalOpen(true)}
+        isDarkMode={isDarkMode}
+        onToggleDarkMode={handleToggleDarkMode}
+        onOpenWebsiteQR={() => setIsWebsiteQROpen(true)}
         onOpenLegal={() => {
           setLegalInitialTab('terms');
           setIsLegalModalOpen(true);
@@ -1662,6 +1885,7 @@ export default function App() {
             onCommissionRateChange={setPlatformCommissionRate}
             merchantPartners={merchantPartners}
             onUpdateMerchantCommission={handleUpdateMerchantCommission}
+            onUpdateMerchantTier={handleUpdateMerchantTier}
             onAddPartnerStore={handleAddPartnerStore}
             onDeleteMerchant={handleDeleteMerchant}
             onUpdateMerchantStatus={handleUpdateMerchantStatus}
@@ -1718,7 +1942,10 @@ export default function App() {
                     })
                 : undefined
             }
+            onToggleMerchantOpen={handleToggleMerchantOpen}
+            onSubscriptionUpdated={handleMerchantSubscriptionUpdated}
             platformCommissionPercent={platformCommissionRate}
+            platformSettings={platformSettings}
             onUpdateStock={handleUpdateStock}
             onToggleStatus={handleToggleStatus}
             onAddListing={handleAddMerchantListing}
@@ -1746,8 +1973,151 @@ export default function App() {
             onSelectItem={(item) => setSelectedItem(item)}
           />
 
-          {/* Search Bar & Category Filters with Map/List and Favorites toggles */}
+          {/* Main Homepage Promotional Showcase (Max-tier Partner Stores & Featured Items — No Subscription Info Shown to Consumers) */}
+          {maxFeaturedItems.length > 0 && (
+            <section className="rounded-2xl bg-gradient-to-br from-[#FFF9EB] via-[#FFFDF9] to-[#FEF3C7]/40 border border-[#F4C430]/70 p-4 sm:p-5 shadow-xs space-y-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#9E1B28] text-[#F4C430] flex items-center justify-center shadow-xs shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 className="font-headline font-extrabold text-sm sm:text-base text-[#1C1917]">
+                      {lang === 'ar' ? 'المتاجر والعروض المميزة اليوم' : 'Featured Stores & Spotlight Deals'}
+                    </h2>
+                    <p className="text-[11px] text-[#78716C]">
+                      {lang === 'ar' ? 'مختارات مميزة من أبرز شركائنا بأسعار وعروض حصرية' : 'Curated spotlight picks from our top featured partners'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex gap-3.5 overflow-x-auto pb-1.5 snap-x snap-mandatory">
+                {maxFeaturedItems.map((featured) => {
+                  const titleText = lang === 'ar' ? featured.title.ar || featured.title.en : featured.title.en || featured.title.ar;
+                  const storeText = lang === 'ar' ? featured.merchant.nameAr || featured.merchant.name : featured.merchant.name || featured.merchant.nameAr;
+                  const customerPrice = getCustomerItemPriceAed(featured.discountedPrice);
+                  return (
+                    <button
+                      key={featured.id}
+                      type="button"
+                      onClick={() => setSelectedItem(featured)}
+                      className="snap-start shrink-0 w-64 sm:w-72 rounded-xl bg-white border border-[#EAE4DC] hover:border-[#9E1B28] overflow-hidden text-start shadow-2xs hover:shadow-md transition-all cursor-pointer group"
+                    >
+                      <div className="relative h-32 bg-stone-100 overflow-hidden">
+                        <img
+                          src={featured.imageUrl}
+                          alt={titleText}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                        <span className="absolute top-2 start-2 px-2 py-0.5 rounded-md bg-[#9E1B28] text-[#F4C430] text-[10px] font-extrabold shadow-xs">
+                          {lang === 'ar' ? 'عرض مميز ★' : 'Featured ★'}
+                        </span>
+                        {featured.discountPercent > 0 && (
+                          <span className="absolute top-2 end-2 px-2 py-0.5 rounded-md bg-black/75 text-white font-metric text-[10px] font-extrabold">
+                            -{featured.discountPercent}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 space-y-1">
+                        <p className="text-[11px] font-bold text-[#9E1B28] truncate">{storeText}</p>
+                        <h3 className="font-headline font-extrabold text-xs sm:text-sm text-[#1C1917] line-clamp-1">
+                          {titleText}
+                        </h3>
+                        <div className="flex items-center justify-between pt-1">
+                          <div className="flex items-baseline gap-1.5 font-metric">
+                            <span className="text-sm font-black text-[#1C1917] tabular-nums">
+                              {customerPrice.toFixed(2)} {t.currency}
+                            </span>
+                            {featured.originalPrice > customerPrice && (
+                              <span className="text-[10px] text-stone-400 line-through tabular-nums">
+                                {featured.originalPrice.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                            {lang === 'ar' ? `متبقي ${featured.stockRemaining}` : `${featured.stockRemaining} left`}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Primary Section Tabs: Surplus Food vs Discounted Meals */}
           <section className="space-y-4">
+            <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-2 shadow-sm grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedOfferSection('all')}
+                className={`py-3 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  selectedOfferSection === 'all'
+                    ? 'bg-[#9E1B28] text-white shadow-sm'
+                    : 'bg-transparent text-[#57534E] hover:bg-[#FAF7F2] hover:text-[#1C1917]'
+                }`}
+              >
+                <LayoutGrid className="w-4 h-4 shrink-0" />
+                <span className="truncate">{lang === 'ar' ? 'الكل' : 'All'}</span>
+                <span
+                  className={`font-metric text-[11px] px-1.5 py-0.5 rounded-md tabular-nums ${
+                    selectedOfferSection === 'all'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#FAF7F2] text-[#78716C]'
+                  }`}
+                >
+                  {offerSectionCounts.all}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedOfferSection('surplus')}
+                className={`py-3 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  selectedOfferSection === 'surplus'
+                    ? 'bg-[#6E8462] text-white shadow-sm'
+                    : 'bg-transparent text-[#4F6345] hover:bg-[#EFF4EC]'
+                }`}
+              >
+                <Leaf className="w-4 h-4 shrink-0" />
+                <span className="truncate">{lang === 'ar' ? 'قسم الفائض' : 'Surplus'}</span>
+                <span
+                  className={`font-metric text-[11px] px-1.5 py-0.5 rounded-md tabular-nums ${
+                    selectedOfferSection === 'surplus'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-[#EFF4EC] text-[#4F6345]'
+                  }`}
+                >
+                  {offerSectionCounts.surplus}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedOfferSection('discounted')}
+                className={`py-3 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  selectedOfferSection === 'discounted'
+                    ? 'bg-[#F4C430] text-[#2D2200] shadow-sm'
+                    : 'bg-transparent text-[#854D0E] hover:bg-[#FEF9E1]'
+                }`}
+              >
+                <Tag className={`w-4 h-4 shrink-0 ${selectedOfferSection === 'discounted' ? 'text-[#9E1B28]' : ''}`} />
+                <span className="truncate">{lang === 'ar' ? 'العروض والتخفيضات' : 'Deals & Discounts'}</span>
+                <span
+                  className={`font-metric text-[11px] px-1.5 py-0.5 rounded-md tabular-nums ${
+                    selectedOfferSection === 'discounted'
+                      ? 'bg-[#2D2200]/15 text-[#2D2200]'
+                      : 'bg-[#FEF9E1] text-[#854D0E]'
+                  }`}
+                >
+                  {offerSectionCounts.discounted}
+                </span>
+              </button>
+            </div>
+
             <CategoryFilter
               lang={lang}
               selectedCategory={selectedCategory}
@@ -1773,27 +2143,39 @@ export default function App() {
             
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="font-headline font-extrabold text-xl sm:text-2xl text-[#0F172A]">
+                <h2 className={`font-headline font-extrabold text-xl sm:text-2xl ${isDarkMode ? 'text-white' : 'text-[#0F172A]'}`}>
                   {showFavoritesOnly
-                    ? (lang === 'ar' ? 'مطاعمك ومخابزك المفضلة ❤️' : 'Your Favorite Rescue Kitchens ❤️')
+                    ? (lang === 'ar' ? 'مطاعمك ومتاجرك المفضلة ❤️' : 'Your Favorite Stores ❤️')
                     : isMapView
-                    ? (lang === 'ar' ? 'خريطة المطاعم والمتاجر الحية 🗺️' : 'Surplus Rescue Venues on Map 🗺️')
+                    ? (lang === 'ar' ? 'خريطة المطاعم والمتاجر الحية 🗺️' : 'Live Stores on Map 🗺️')
+                    : selectedOfferSection === 'surplus'
+                    ? (lang === 'ar' ? 'قسم الفائض' : 'Surplus Section')
+                    : selectedOfferSection === 'discounted'
+                    ? (lang === 'ar' ? 'قسم العروض والتخفيضات' : 'Deals & Discounts Section')
                     : selectedCategory === 'all'
-                    ? (lang === 'ar' ? 'عروض فائض الطعام الطازجة اليوم' : 'Today\'s Fresh Surplus Rescue')
+                    ? (lang === 'ar' ? 'الفائض والعروض والتخفيضات اليوم' : 'Today\'s Surplus & Deals')
                     : (lang === 'ar' ? `عروض ${t[selectedCategory] || selectedCategory}` : `${t[selectedCategory] || selectedCategory} Offerings`)}
                 </h2>
-                <p className="text-xs text-[#64748B] mt-0.5">
+                <p className={`text-xs mt-0.5 ${isDarkMode ? 'text-stone-300' : 'text-[#64748B]'}`}>
                   {showFavoritesOnly
-                    ? (lang === 'ar' ? 'قائمتك المختارة من المطابخ المفضلة لمتابعة عروضها اليومية فور بثها' : 'Your curated list of favorite kitchens and artisan bakeries')
+                    ? (lang === 'ar' ? 'قائمتك المختارة من المتاجر المفضلة لمتابعة عروضها فور نشرها' : 'Your curated list of favorite stores and kitchens')
                     : isMapView
-                    ? (lang === 'ar' ? 'انقر على أي نقطة على الخريطة لمشاهدة أصناف الطعام وموعد استلامها' : 'Tap any pin on the map to inspect available food items')
+                    ? (lang === 'ar' ? 'انقر على أي نقطة على الخريطة لمشاهدة العروض المتوفرة وموعد استلامها' : 'Tap any pin on the map to inspect available items')
+                    : selectedOfferSection === 'discounted'
+                    ? (lang === 'ar'
+                      ? 'عروض وتخفيضات حصرية على المنتجات والأصناف من متاجر ومطاعم رأس الخيمة'
+                      : 'Exclusive deals and discounts on products and items across RAK')
+                    : selectedOfferSection === 'surplus'
+                    ? (lang === 'ar'
+                      ? 'فائض طازج أُعد اليوم ويُحجز بخصم 50% إلى 70% للاستلام المباشر'
+                      : 'Fresh surplus prepared today, reserved at 50-70% off for self-pickup')
                     : (lang === 'ar'
-                      ? 'أصناف طعام طازجة تُحجز بخصم 50% إلى 70% وتُستلم مباشرة من كاونتر المطعم'
-                      : 'Fresh gourmet food items prepared today, reserved at 50-70% off for self-pickup')}
+                      ? 'قسم الفائض وقسم العروض والتخفيضات بأسعار مميزة من متاجر ومطاعم رأس الخيمة'
+                      : 'Surplus items and exclusive deals from top RAK stores & restaurants')}
                 </p>
               </div>
 
-              <span className="font-metric text-xs font-semibold text-[#4F6345] bg-[#EFF4EC] px-3 py-1.5 rounded-lg border border-[#6E8462]/30 shadow-2xs">
+              <span className="font-metric text-xs font-semibold text-[#4F6345] bg-[#EFF4EC] px-3 py-1.5 rounded-lg border border-[#6E8462]/30 shadow-2xs shrink-0">
                 {filteredItems.length} {lang === 'ar' ? 'صنف متوفر' : 'items available'}
               </span>
             </div>
@@ -1817,18 +2199,23 @@ export default function App() {
                 </div>
                 <h3 className="font-headline font-bold text-lg text-[#1C1917]">
                   {showFavoritesOnly
-                    ? (lang === 'ar' ? 'لم تقم بإضافة مطاعم إلى المفضلة بعد' : 'No favorite restaurants saved yet')
-                    : (lang === 'ar' ? 'لا توجد عروض مطابقة لبحثك حالياً' : 'No surplus bags match your search')}
+                    ? (lang === 'ar' ? 'لم تقم بإضافة متاجر إلى المفضلة بعد' : 'No favorite stores saved yet')
+                    : selectedOfferSection === 'discounted'
+                    ? (lang === 'ar' ? 'لا توجد عروض وتخفيضات متوفرة حالياً' : 'No deals & discounts available right now')
+                    : selectedOfferSection === 'surplus'
+                    ? (lang === 'ar' ? 'لا توجد عروض في قسم الفائض حالياً' : 'No surplus items available right now')
+                    : (lang === 'ar' ? 'لا توجد عروض مطابقة لبحثك حالياً' : 'No items match your search')}
                 </h3>
                 <p className="text-xs text-[#78716C] max-w-sm mx-auto">
                   {showFavoritesOnly
-                    ? (lang === 'ar' ? 'اضغط على رمز القلب (❤️) على أي مطعم لحفظه هنا والوصول إليه بسرعة.' : 'Click the heart icon on any venue to save it here for quick access.')
+                    ? (lang === 'ar' ? 'اضغط على رمز القلب (❤️) على أي متجر لحفظه هنا والوصول إليه بسرعة.' : 'Click the heart icon on any venue to save it here for quick access.')
                     : (lang === 'ar'
-                      ? 'جرب اختيار تصنيف آخر أو مسح البحث لاستعراض جميع المخابز والبوفيهات المتوفرة.'
-                      : 'Try clearing your search filters or browse another category to see all available listings.')}
+                      ? 'جرب التبديل إلى قسم آخر أو عرض جميع الأصناف لاستعراض كل العروض المتوفرة اليوم.'
+                      : 'Try switching sections or viewing all available items today.')}
                 </p>
                 <button
                   onClick={() => {
+                    setSelectedOfferSection('all');
                     setSelectedCategory('all');
                     setSearchQuery('');
                     setFilterExpiringOnly(false);
@@ -1849,6 +2236,7 @@ export default function App() {
                     item={item}
                     lang={lang}
                     isFavorite={favorites.includes(item.id)}
+                    isStoreClosed={isItemStoreClosed(item)}
                     onToggleFavorite={handleToggleFavorite}
                     onSelect={(it) => setSelectedItem(it)}
                     onQuickAdd={handleQuickAdd}
@@ -1932,6 +2320,7 @@ export default function App() {
         item={selectedItem}
         lang={lang}
         isFavorite={selectedItem ? favorites.includes(selectedItem.id) : false}
+        isStoreClosed={selectedItem ? isItemStoreClosed(selectedItem) : false}
         onToggleFavorite={handleToggleFavorite}
         onClose={() => setSelectedItem(null)}
         onReserveNow={(it, qty) => handleInitiateDirectCheckout(it, qty)}
@@ -2101,6 +2490,13 @@ export default function App() {
           localStorage.setItem('flaster_legal_accepted', 'true');
           setIsLegalConsentOpen(false);
         }}
+        lang={lang}
+      />
+
+      {/* Official Website QR Code Modal (https://flaster.ae) */}
+      <WebsiteQRModal
+        isOpen={isWebsiteQROpen}
+        onClose={() => setIsWebsiteQROpen(false)}
         lang={lang}
       />
 

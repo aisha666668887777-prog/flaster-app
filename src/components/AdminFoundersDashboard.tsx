@@ -27,7 +27,8 @@ import {
   Ban,
   Copy,
   Check,
-  Camera
+  Camera,
+  MessageSquare
 } from 'lucide-react';
 import { 
   Order, 
@@ -39,7 +40,8 @@ import {
   MerchantAccountPublicInfo,
   CommissionAuditLog,
   SurplusItem,
-  Category
+  Category,
+  OfferSection
 } from '../types';
 import { translations } from '../translations';
 import { useAuth } from '../context/AuthContext';
@@ -50,11 +52,16 @@ import {
   MIN_MERCHANT_ITEM_PRICE_AED,
   SOCIAL_FOLLOW_PAGES,
   SOCIAL_LINKTREE_URL,
-  PlatformSettings, 
+  PlatformSettings,
+  SUBSCRIPTION_TIER_META,
+  SubscriptionPlansConfig,
+  SubscriptionTierId,
+  MerchantSubscriptionTier,
   aedToFils, 
   filsToAed, 
   calculateIncludedVatFils, 
   validateCommissionRate,
+  resolveEffectiveMerchantCommission,
   formatSequentialInvoiceNumber
 } from '../config/platformConfig';
 import { 
@@ -83,6 +90,7 @@ interface AdminFoundersDashboardProps {
   onCommissionRateChange?: (rate: number) => void;
   merchantPartners?: MerchantPartner[];
   onUpdateMerchantCommission?: (merchantId: string, newRate: number) => void;
+  onUpdateMerchantTier?: (merchantId: string, tier: MerchantSubscriptionTier, effectiveCommission: number) => void;
   onAddPartnerStore?: (partner: MerchantPartner, initialItem?: SurplusItem) => void;
   onDeleteMerchant?: (merchantId: string) => void;
   onUpdateMerchantStatus?: (merchantId: string, disabled: boolean) => void;
@@ -101,6 +109,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   onCommissionRateChange,
   merchantPartners: propMerchantPartners,
   onUpdateMerchantCommission,
+  onUpdateMerchantTier,
   onAddPartnerStore,
   onDeleteMerchant,
   onUpdateMerchantStatus,
@@ -157,6 +166,11 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     };
   } | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [waTestPhone, setWaTestPhone] = useState(platformSettings.supportPhoneE164 || '');
+  const [waTestSending, setWaTestSending] = useState(false);
+  const [waTestFeedback, setWaTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [expiryReminderSending, setExpiryReminderSending] = useState(false);
+  const [expiryReminderFeedback, setExpiryReminderFeedback] = useState<string | null>(null);
 
   const isAuthorizedAdmin = isFirebaseAdmin || adminPinVerified;
   const adminActorIdentifier = currentUser?.email || currentUser?.uid || 'admin-console';
@@ -196,6 +210,59 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   const [businessNameArInput, setBusinessNameArInput] = useState(platformSettings.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr);
   const [supportPhoneInput, setSupportPhoneInput] = useState(platformSettings.supportPhoneE164 || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164);
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
+
+  // Dynamic Subscription Plans (Normal / Pro / Max) loaded strictly from Firestore DB — zero hardcoded business prices
+  const [planInputs, setPlanInputs] = useState<
+    Record<SubscriptionTierId, { priceAed: string; commissionPercent: string; taglineAr: string; featuresArText: string }>
+  >({
+    normal: {
+      priceAed: platformSettings.subscriptionPlans?.normal !== undefined ? String(platformSettings.subscriptionPlans.normal.priceAed) : '',
+      commissionPercent: platformSettings.subscriptionPlans?.normal !== undefined ? String(platformSettings.subscriptionPlans.normal.commissionPercent) : '',
+      taglineAr: platformSettings.subscriptionPlans?.normal?.taglineAr || SUBSCRIPTION_TIER_META.normal.taglineAr,
+      featuresArText: (platformSettings.subscriptionPlans?.normal?.featuresAr || SUBSCRIPTION_TIER_META.normal.featuresAr).join('\n'),
+    },
+    pro: {
+      priceAed: platformSettings.subscriptionPlans?.pro !== undefined ? String(platformSettings.subscriptionPlans.pro.priceAed) : '',
+      commissionPercent: platformSettings.subscriptionPlans?.pro !== undefined ? String(platformSettings.subscriptionPlans.pro.commissionPercent) : '',
+      taglineAr: platformSettings.subscriptionPlans?.pro?.taglineAr || SUBSCRIPTION_TIER_META.pro.taglineAr,
+      featuresArText: (platformSettings.subscriptionPlans?.pro?.featuresAr || SUBSCRIPTION_TIER_META.pro.featuresAr).join('\n'),
+    },
+    max: {
+      priceAed: platformSettings.subscriptionPlans?.max !== undefined ? String(platformSettings.subscriptionPlans.max.priceAed) : '',
+      commissionPercent: platformSettings.subscriptionPlans?.max !== undefined ? String(platformSettings.subscriptionPlans.max.commissionPercent) : '',
+      taglineAr: platformSettings.subscriptionPlans?.max?.taglineAr || SUBSCRIPTION_TIER_META.max.taglineAr,
+      featuresArText: (platformSettings.subscriptionPlans?.max?.featuresAr || SUBSCRIPTION_TIER_META.max.featuresAr).join('\n'),
+    },
+  });
+  const [plansSaveNotice, setPlansSaveNotice] = useState<string | null>(null);
+  const [plansSaveError, setPlansSaveError] = useState<string | null>(null);
+  const [isSavingPlans, setIsSavingPlans] = useState(false);
+
+  // Keep plan form inputs synced whenever live Firestore settings update
+  useEffect(() => {
+    const dbPlans = platformSettings.subscriptionPlans;
+    if (!dbPlans) return;
+    setPlanInputs({
+      normal: {
+        priceAed: String(dbPlans.normal.priceAed),
+        commissionPercent: String(dbPlans.normal.commissionPercent),
+        taglineAr: dbPlans.normal.taglineAr || SUBSCRIPTION_TIER_META.normal.taglineAr,
+        featuresArText: (dbPlans.normal.featuresAr || SUBSCRIPTION_TIER_META.normal.featuresAr).join('\n'),
+      },
+      pro: {
+        priceAed: String(dbPlans.pro.priceAed),
+        commissionPercent: String(dbPlans.pro.commissionPercent),
+        taglineAr: dbPlans.pro.taglineAr || SUBSCRIPTION_TIER_META.pro.taglineAr,
+        featuresArText: (dbPlans.pro.featuresAr || SUBSCRIPTION_TIER_META.pro.featuresAr).join('\n'),
+      },
+      max: {
+        priceAed: String(dbPlans.max.priceAed),
+        commissionPercent: String(dbPlans.max.commissionPercent),
+        taglineAr: dbPlans.max.taglineAr || SUBSCRIPTION_TIER_META.max.taglineAr,
+        featuresArText: (dbPlans.max.featuresAr || SUBSCRIPTION_TIER_META.max.featuresAr).join('\n'),
+      },
+    });
+  }, [platformSettings.subscriptionPlans]);
 
   // Fetch initial commission logs, merchant account statuses & payment gateway readiness from server when authorized
   useEffect(() => {
@@ -455,21 +522,83 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setTimeout(() => setStoreToast(null), 3500);
   };
 
-  // Helper to determine exact commission rate for an order based on its merchant
+  // Assign a merchant to a dynamic subscription tier (Normal / Pro / Max) or Custom rate
+  const handleUpdateStoreTier = async (storeId: string, tier: MerchantSubscriptionTier) => {
+    const storeObj = partnerStores.find((s) => s.id === storeId);
+    if (!storeObj) return;
+
+    const liveTierConfig =
+      tier !== 'custom' ? platformSettings.subscriptionPlans?.[tier] : undefined;
+    const effectiveRate = liveTierConfig
+      ? liveTierConfig.commissionPercent
+      : storeObj.commissionPercent;
+
+    const updatedStore: MerchantPartner = {
+      ...storeObj,
+      subscriptionTier: tier,
+      commissionPercent: effectiveRate,
+    };
+
+    setPartnerStores((prev) => prev.map((s) => (s.id === storeId ? updatedStore : s)));
+    if (onUpdateMerchantTier) {
+      onUpdateMerchantTier(storeId, tier, effectiveRate);
+    } else if (onUpdateMerchantCommission) {
+      onUpdateMerchantCommission(storeId, effectiveRate);
+    }
+
+    void saveMerchantPartnerToFirestore(updatedStore);
+    try {
+      const headers = await getAuthHeaders();
+      await fetch(`/api/finance/merchants/${encodeURIComponent(storeId)}/tier`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ tier }),
+      });
+    } catch {
+      // Firestore already synced
+    }
+
+    const tierLabel =
+      tier === 'normal'
+        ? 'Normal'
+        : tier === 'pro'
+          ? 'Pro'
+          : tier === 'max'
+            ? 'Max'
+            : isArabic
+              ? 'مخصصة'
+              : 'Custom';
+    setStoreToast(
+      isArabic
+        ? `✓ تم ربط متجر "${storeObj.nameAr || storeObj.name}" بباقة ${tierLabel} (العمولة للطلبات الجديدة: ${effectiveRate}%). الطلبات القديمة تحتفظ بنسبتها السابقة.`
+        : `✓ Assigned "${storeObj.name}" to ${tierLabel} plan (new orders: ${effectiveRate}%). Historical orders remain unchanged.`
+    );
+    setTimeout(() => setStoreToast(null), 4000);
+  };
+
+  // Helper to determine exact commission rate for an order:
+  // ALWAYS honors the historical snapshot frozen at order creation time so past sales never change!
   const getOrderCommissionRate = (order: Order): number => {
+    if (typeof order.commissionPercentAtOrder === 'number' && Number.isFinite(order.commissionPercentAtOrder)) {
+      return order.commissionPercentAtOrder;
+    }
     const matched = partnerStores.find(p => 
+      p.id === order.item.merchant.id ||
       p.name.toLowerCase() === order.item.merchant.name.toLowerCase() || 
       p.nameAr === order.item.merchant.nameAr ||
       order.item.merchant.name.toLowerCase().includes(p.name.toLowerCase()) ||
       order.item.merchant.nameAr.includes(p.nameAr) ||
       p.nameAr.includes(order.item.merchant.nameAr)
     );
-    return matched ? matched.commissionPercent : commissionRate;
+    return matched ? resolveEffectiveMerchantCommission(matched, platformSettings) : commissionRate;
   };
 
   const getOrderCommissionFils = (order: Order): number => {
+    if (typeof order.platformCommissionFils === 'number' && Number.isFinite(order.platformCommissionFils)) {
+      return Math.max(0, Math.round(order.platformCommissionFils));
+    }
     const rate = getOrderCommissionRate(order);
-    const orderFils = order.totalFils ?? aedToFils(order.totalAed);
+    const orderFils = order.subtotalFils ?? order.totalFils ?? aedToFils(order.totalAed);
     return Math.round((orderFils * rate) / 100);
   };
 
@@ -598,6 +727,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   const [createInitialListing, setCreateInitialListing] = useState(false);
   const [newBoxTitleAr, setNewBoxTitleAr] = useState('');
   const [newBoxTitleEn, setNewBoxTitleEn] = useState('');
+  const [newBoxOfferType, setNewBoxOfferType] = useState<OfferSection>('surplus');
   const [newBoxImageUrl, setNewBoxImageUrl] = useState('');
   const [newBoxOrigPrice, setNewBoxOrigPrice] = useState(50);
   const [newBoxDiscPrice, setNewBoxDiscPrice] = useState(20);
@@ -791,6 +921,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           lng: Number(newStoreLng) || 55.9555,
         },
         category: newStoreCategory,
+        offerType: newBoxOfferType,
         imageUrl: newBoxImageUrl,
         discountPercent: Math.max(5, Math.round(((newBoxOrigPrice - newBoxDiscPrice) / Math.max(1, newBoxOrigPrice)) * 100)),
         originalPrice: newBoxOrigPrice,
@@ -827,6 +958,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setNewStoreNameEn('');
     setNewBoxTitleAr('');
     setNewBoxTitleEn('');
+    setNewBoxOfferType('surplus');
     setNewBoxImageUrl('');
     setCreateInitialListing(false);
     setNewStoreRate(15);
@@ -1013,6 +1145,117 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setTimeout(() => setUserToast(null), 3500);
   };
 
+  const buildValidatedSubscriptionPlans = (): {
+    valid: boolean;
+    plans?: SubscriptionPlansConfig;
+    error?: string;
+  } => {
+    const tiers: SubscriptionTierId[] = ['normal', 'pro', 'max'];
+    const labels: Record<SubscriptionTierId, string> = { normal: 'Normal', pro: 'Pro', max: 'Max' };
+    const result: Partial<SubscriptionPlansConfig> = {};
+
+    for (const tier of tiers) {
+      const rawPrice = planInputs[tier].priceAed.trim();
+      const rawComm = planInputs[tier].commissionPercent.trim();
+      if (rawPrice === '' || rawComm === '') {
+        return {
+          valid: false,
+          error: isArabic
+            ? `يرجى إدخال السعر ونسبة العمولة لباقة ${labels[tier]} قبل الحفظ.`
+            : `Please enter both price and commission % for ${labels[tier]} plan.`,
+        };
+      }
+      const priceNum = Number(rawPrice);
+      const commNum = Number(rawComm);
+      if (!Number.isFinite(priceNum) || priceNum < 0) {
+        return {
+          valid: false,
+          error: isArabic
+            ? `سعر باقة ${labels[tier]} يجب أن يكون 0 أو أكبر.`
+            : `${labels[tier]} price must be 0 or greater.`,
+        };
+      }
+      const commCheck = validateCommissionRate(commNum);
+      if (!commCheck.valid) {
+        return {
+          valid: false,
+          error: isArabic
+            ? `عمولة باقة ${labels[tier]} يجب أن تكون بين 0% و 100%.`
+            : `${labels[tier]} commission must be between 0% and 100%.`,
+        };
+      }
+      const parsedFeaturesAr = planInputs[tier].featuresArText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const defaultMeta = SUBSCRIPTION_TIER_META[tier];
+      result[tier] = {
+        id: tier,
+        name: labels[tier],
+        priceAed: Number(priceNum.toFixed(2)),
+        commissionPercent: commCheck.sanitizedRate,
+        taglineAr: planInputs[tier].taglineAr.trim() || defaultMeta.taglineAr,
+        taglineEn: defaultMeta.taglineEn,
+        featuresAr: parsedFeaturesAr.length > 0 ? parsedFeaturesAr : defaultMeta.featuresAr,
+        featuresEn: defaultMeta.featuresEn,
+        includesManagedSetup: defaultMeta.includesManagedSetup,
+        includesHomeSpotlight: defaultMeta.includesHomeSpotlight,
+      };
+    }
+
+    return { valid: true, plans: result as SubscriptionPlansConfig };
+  };
+
+  const handleSaveSubscriptionPlansOnly = async () => {
+    setPlansSaveError(null);
+    setPlansSaveNotice(null);
+    const check = buildValidatedSubscriptionPlans();
+    if (!check.valid || !check.plans) {
+      setPlansSaveError(check.error || 'Invalid plan values');
+      return;
+    }
+
+    setIsSavingPlans(true);
+    try {
+      const updatedSettings: PlatformSettings = {
+        ...platformSettings,
+        subscriptionPlans: check.plans,
+      };
+      if (onUpdatePlatformSettings) {
+        onUpdatePlatformSettings(updatedSettings);
+      }
+
+      await updatePlatformSettingsInFirestore(updatedSettings, adminActorIdentifier);
+      try {
+        const headers = await getAuthHeaders();
+        await fetch('/api/finance/settings', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(updatedSettings),
+        });
+      } catch {
+        // Firestore already updated and live-synced
+      }
+
+      setPlansSaveNotice(
+        isArabic
+          ? '✓ تم حفظ أسعار الباقات ونسب العمولات في قاعدة البيانات وتفعيلها فوراً بدون إعادة نشر! (تُطبَّق على الطلبات الجديدة فقط، والطلبات القديمة تحتفظ بنسبتها السابقة).'
+          : '✓ Subscription plans & commissions saved to database and live immediately! (Applies to new orders only; historical orders retain their original rate).'
+      );
+      setTimeout(() => setPlansSaveNotice(null), 6000);
+    } catch (err) {
+      setPlansSaveError(
+        err instanceof Error
+          ? err.message
+          : isArabic
+            ? 'تعذر حفظ الباقات في قاعدة البيانات. تأكدي من تسجيل الدخول بحساب الإدارة.'
+            : 'Failed saving subscription plans to database.'
+      );
+    } finally {
+      setIsSavingPlans(false);
+    }
+  };
+
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     const validation = validateCommissionRate(commissionRate);
@@ -1025,6 +1268,21 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       onCommissionRateChange(validation.sanitizedRate);
     }
 
+    // If all subscription plan fields are filled, validate and include them too
+    const anyPlanFilled = (['normal', 'pro', 'max'] as SubscriptionTierId[]).some(
+      (tKey) => planInputs[tKey].priceAed.trim() !== '' || planInputs[tKey].commissionPercent.trim() !== ''
+    );
+    let nextSubscriptionPlans = platformSettings.subscriptionPlans;
+    if (anyPlanFilled) {
+      const planCheck = buildValidatedSubscriptionPlans();
+      if (!planCheck.valid) {
+        setPlansSaveError(planCheck.error || 'Invalid subscription plan values');
+        return;
+      }
+      nextSubscriptionPlans = planCheck.plans;
+      setPlansSaveError(null);
+    }
+
     const updatedSettings: PlatformSettings = {
       ...platformSettings,
       trn: trnInput.trim(),
@@ -1032,7 +1290,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       businessNameEn: (businessNameEnInput || '').trim() || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
       businessNameAr: (businessNameArInput || '').trim() || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
       supportPhoneE164: supportPhoneInput.trim().replace(/\s+/g, '') || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164,
-      defaultCommissionPercent: validation.sanitizedRate
+      defaultCommissionPercent: validation.sanitizedRate,
+      ...(nextSubscriptionPlans ? { subscriptionPlans: nextSubscriptionPlans } : {}),
     };
 
     if (onUpdatePlatformSettings) {
@@ -1943,6 +2202,33 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
 
                   {createInitialListing && (
                     <div className="space-y-2.5 pt-2 border-t border-stone-100">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-bold text-stone-600">
+                          {isArabic ? 'القسم:' : 'Section:'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNewBoxOfferType('surplus')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                            newBoxOfferType === 'surplus'
+                              ? 'bg-[#6E8462] text-white border-[#6E8462]'
+                              : 'bg-[#FAF7F2] text-[#57534E] border-[#EAE4DC]'
+                          }`}
+                        >
+                          {isArabic ? 'قسم الفائض' : 'Surplus'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewBoxOfferType('discounted')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border cursor-pointer transition-colors ${
+                            newBoxOfferType === 'discounted'
+                              ? 'bg-[#F4C430] text-[#2D2200] border-[#D4A017]'
+                              : 'bg-[#FAF7F2] text-[#57534E] border-[#EAE4DC]'
+                          }`}
+                        >
+                          {isArabic ? 'قسم العروض والتخفيضات' : 'Deals & Discounts'}
+                        </button>
+                      </div>
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                         <div className="col-span-2">
                           <label className="block text-[10px] font-bold text-stone-600 mb-0.5">
@@ -2073,18 +2359,42 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           {/* Partner Stores Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
             {partnerStores.map((store) => {
-              const storeSales = orders
-                .filter(o => o.status !== 'cancelled' && (
-                  o.item.merchant.name === store.name || 
-                  o.item.merchant.nameAr === store.nameAr ||
-                  o.item.merchant.name.includes(store.name) ||
-                  o.item.merchant.nameAr.includes(store.nameAr)
-                ))
-                .reduce((sum, o) => sum + o.totalAed, 0) || store.totalSalesAed;
+              const storeOrders = orders.filter(
+                (o) =>
+                  o.status !== 'cancelled' &&
+                  (o.item.merchant.id === store.id ||
+                    o.item.merchant.name === store.name ||
+                    o.item.merchant.nameAr === store.nameAr ||
+                    o.item.merchant.name.includes(store.name) ||
+                    o.item.merchant.nameAr.includes(store.nameAr))
+              );
+              const storeEffectiveCommission = resolveEffectiveMerchantCommission(store, platformSettings);
+              const storeSales =
+                storeOrders.length > 0
+                  ? storeOrders.reduce((sum, o) => sum + o.totalAed, 0)
+                  : store.totalSalesAed;
 
-              const storeCommissionAed = Number((storeSales * (store.commissionPercent / 100)).toFixed(2));
-              const storeNetPayout = Number((storeSales - storeCommissionAed).toFixed(2));
-              const isCustom = store.commissionPercent !== commissionRate;
+              // Strictly preserve each historical order's frozen commission snapshot
+              const storeCommissionAed =
+                storeOrders.length > 0
+                  ? Number(
+                      filsToAed(
+                        storeOrders.reduce((sumFils, o) => {
+                          if (typeof o.platformCommissionFils === 'number') {
+                            return sumFils + o.platformCommissionFils;
+                          }
+                          const subFils =
+                            typeof o.subtotalFils === 'number'
+                              ? o.subtotalFils
+                              : aedToFils(o.totalAed);
+                          return sumFils + Math.round((subFils * getOrderCommissionRate(o)) / 100);
+                        }, 0)
+                      ).toFixed(2)
+                    )
+                  : Number((storeSales * (storeEffectiveCommission / 100)).toFixed(2));
+              const storeNetPayout = Number(Math.max(0, storeSales - storeCommissionAed).toFixed(2));
+              const isCustom = storeEffectiveCommission !== commissionRate;
+              const storeIsOpen = store.isOpen !== false;
 
               return (
                 <div 
@@ -2101,20 +2411,30 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                           {isArabic ? store.nameAr : store.name}
                         </h4>
                       </div>
-                      <div className="flex items-center gap-1 text-[11px] text-[#78716C]">
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#78716C]">
                         <span>{isArabic ? store.neighborhoodAr : store.neighborhood}</span>
                         <span>•</span>
                         <span className="text-amber-600 font-bold">★ {store.rating}</span>
+                        <span>•</span>
+                        <span className={`font-bold ${storeIsOpen ? 'text-emerald-700' : 'text-red-700'}`}>
+                          {storeIsOpen ? (isArabic ? 'مفتوح' : 'Open') : (isArabic ? 'مغلق' : 'Closed')}
+                        </span>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5">
                       <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        isCustom 
-                          ? 'bg-amber-100 text-amber-900 border border-amber-300' 
-                          : 'bg-[#FAF7F2] text-[#57534E] border border-[#EAE4DC]'
+                        store.subscriptionTier && store.subscriptionTier !== 'custom'
+                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 uppercase'
+                          : isCustom 
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300' 
+                            : 'bg-[#FAF7F2] text-[#57534E] border border-[#EAE4DC]'
                       }`}>
-                        {isCustom ? (isArabic ? 'عمولة مخصصة' : 'Custom Fee') : (isArabic ? 'افتراضي' : 'Default')}
+                        {store.subscriptionTier && store.subscriptionTier !== 'custom'
+                          ? store.subscriptionTier
+                          : isCustom
+                            ? (isArabic ? 'عمولة مخصصة' : 'Custom Fee')
+                            : (isArabic ? 'افتراضي' : 'Default')}
                       </span>
                       <button
                         type="button"
@@ -2127,18 +2447,53 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* Subscription Tier Selector (Normal / Pro / Max / Custom) */}
+                  <div className="p-3 bg-white rounded-xl border border-[#EAE4DC] space-y-2">
+                    <span className="font-bold text-[11px] text-[#1C1917] block">
+                      {isArabic ? 'باقة اشتراك المتجر:' : 'Merchant Subscription Plan:'}
+                    </span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(['normal', 'pro', 'max', 'custom'] as MerchantSubscriptionTier[]).map((tierKey) => {
+                        const activeTier = store.subscriptionTier || 'custom';
+                        const isSelected = activeTier === tierKey;
+                        const planInfo = tierKey !== 'custom' ? platformSettings.subscriptionPlans?.[tierKey] : null;
+                        return (
+                          <button
+                            key={tierKey}
+                            type="button"
+                            onClick={() => void handleUpdateStoreTier(store.id, tierKey)}
+                            className={`py-1.5 px-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#9E1B28] text-white border-[#9E1B28] shadow-xs'
+                                : 'bg-[#FAF7F2] text-[#57534E] border-[#EAE4DC] hover:border-amber-400'
+                            }`}
+                          >
+                            <span className="block uppercase">
+                              {tierKey === 'custom' ? (isArabic ? 'مخصص' : 'Custom') : tierKey}
+                            </span>
+                            {planInfo && (
+                              <span className={`block text-[9px] font-metric ${isSelected ? 'text-amber-200' : 'text-[#78716C]'}`}>
+                                {planInfo.commissionPercent}%
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Interactive Commission Controller (0-100%) */}
                   <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-xs text-[#1C1917] flex items-center gap-1">
                         <Percent className="w-3.5 h-3.5 text-[#DC2626]" />
-                        <span>{isArabic ? 'نسبة عمولة المتجر (0-100%):' : 'Store Rate (0-100%):'}</span>
+                        <span>{isArabic ? 'نسبة العمولة الحالية (0-100%):' : 'Active Rate (0-100%):'}</span>
                       </span>
 
                       <div className="flex items-center gap-1.5 font-metric">
                         <button
                           type="button"
-                          onClick={() => handleUpdateStoreCommission(store.id, Math.max(0, store.commissionPercent - 1))}
+                          onClick={() => handleUpdateStoreCommission(store.id, Math.max(0, storeEffectiveCommission - 1))}
                           className="w-7 h-7 rounded-lg bg-white hover:bg-amber-50 border border-[#EAE4DC] text-[#1C1917] font-bold flex items-center justify-center transition-all active:scale-90 cursor-pointer"
                         >
                           -
@@ -2148,8 +2503,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                             type="number"
                             min={0}
                             max={100}
-                            step={1}
-                            value={store.commissionPercent}
+                            step={0.5}
+                            value={storeEffectiveCommission}
                             onChange={(e) => {
                               const parsed = Number(e.target.value);
                               if (!Number.isNaN(parsed)) {
@@ -2162,7 +2517,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => handleUpdateStoreCommission(store.id, Math.min(100, store.commissionPercent + 1))}
+                          onClick={() => handleUpdateStoreCommission(store.id, Math.min(100, storeEffectiveCommission + 1))}
                           className="w-7 h-7 rounded-lg bg-white hover:bg-amber-50 border border-[#EAE4DC] text-[#1C1917] font-bold flex items-center justify-center transition-all active:scale-90 cursor-pointer"
                         >
                           +
@@ -2202,7 +2557,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                       <strong className="text-[#1C1917] font-bold">{storeSales.toFixed(2)} AED</strong>
                     </div>
                     <div className="flex justify-between text-[#059669]">
-                      <span>{isArabic ? `عمولة المنصة (${store.commissionPercent}%):` : `Platform Share (${store.commissionPercent}%):`}</span>
+                      <span>{isArabic ? `عمولة المنصة (للجديد ${storeEffectiveCommission}%):` : `Platform Share (new ${storeEffectiveCommission}%):`}</span>
                       <strong className="font-bold">+{storeCommissionAed.toFixed(2)} AED</strong>
                     </div>
                     <div className="flex justify-between text-[#1C1917] pt-1 border-t border-[#EAE4DC]">
@@ -2757,6 +3112,204 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           </div>
 
           <div className="space-y-4">
+            {/* Dynamic Subscription Plans & Commissions Control Panel (Admin Only — Stored Strictly in Firestore DB) */}
+            <div className="p-5 rounded-2xl bg-gradient-to-br from-[#FFF8E7] to-[#FFFDF9] border-2 border-[#F4C430] space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-headline font-extrabold text-sm text-[#1C1917] flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-[#9E1B28]" />
+                    <span>
+                      {isArabic
+                        ? 'إدارة باقات الاشتراك والعمولات (Normal / Pro / Max)'
+                        : 'Subscription Plans & Commissions (Normal / Pro / Max)'}
+                    </span>
+                  </h4>
+                  <p className="text-[11px] text-[#57534E] mt-1 leading-relaxed">
+                    {isArabic
+                      ? 'تُخزَّن الأسعار والعمولات والمزايا في قاعدة البيانات مباشرة بدون تعديل الكود، وتظهر فقط لأصحاب المتاجر داخل بوابة الشركاء (لا تظهر للزبائن). كل باقة تقدم قيمة إضافية واضحة: Normal لتخفيض العمولة، Pro لإضافة المتجر والصور من فريقنا، وMax للظهور في الواجهة الإعلانية الرئيسية للتطبيق.'
+                      : 'Stored directly in Firestore (never hardcoded) and shown strictly to partners inside the Partner Portal (hidden from regular customers). Each tier adds real value: Normal = reduced commission, Pro = managed store & photo setup, Max = homepage advertising showcase.'}
+                  </p>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${
+                    platformSettings.subscriptionPlans
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  {platformSettings.subscriptionPlans
+                    ? isArabic
+                      ? 'محفوظة في قاعدة البيانات ✓'
+                      : 'Live in Database ✓'
+                    : isArabic
+                      ? 'بانتظار إدخال أرقامك وحفظها'
+                      : 'Not Configured Yet'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {(
+                  [
+                    {
+                      id: 'normal' as SubscriptionTierId,
+                      title: 'Normal',
+                      badgeAr: 'تخفيض العمولة فقط',
+                      badgeEn: 'Commission Discount',
+                      priceHint: 'مثلاً 10',
+                      commHint: 'مثلاً 9',
+                      accent: 'border-[#EAE4DC] bg-white',
+                      badgeStyle: 'bg-stone-100 text-stone-800 border-stone-200',
+                    },
+                    {
+                      id: 'pro' as SubscriptionTierId,
+                      title: 'Pro',
+                      badgeAr: 'إضافة المتجر + رفع الصور من فريقنا',
+                      badgeEn: 'Managed Store + Photos',
+                      priceHint: 'مثلاً 35',
+                      commHint: 'مثلاً 9',
+                      accent: 'border-amber-300 bg-white',
+                      badgeStyle: 'bg-amber-100 text-amber-950 border-amber-300',
+                    },
+                    {
+                      id: 'max' as SubscriptionTierId,
+                      title: 'Max',
+                      badgeAr: 'واجهة إعلانية بالصفحة الرئيسية + تجهيز كامل',
+                      badgeEn: 'Homepage Ad Showcase + Full Setup',
+                      priceHint: 'مثلاً 40',
+                      commHint: 'مثلاً 7',
+                      accent: 'border-[#9E1B28]/50 bg-white',
+                      badgeStyle: 'bg-red-50 text-[#9E1B28] border-red-200',
+                    },
+                  ]
+                ).map((tier) => (
+                  <div key={tier.id} className={`p-3.5 rounded-xl border ${tier.accent} space-y-3 flex flex-col`}>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-headline font-extrabold text-sm text-[#1C1917]">
+                          {tier.title}
+                        </span>
+                        <span className="text-[10px] font-bold text-[#78716C]">
+                          {isArabic ? 'شهري / باقة' : 'Monthly Plan'}
+                        </span>
+                      </div>
+                      <span className={`inline-block text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${tier.badgeStyle}`}>
+                        {isArabic ? tier.badgeAr : tier.badgeEn}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#57534E]">
+                          {isArabic ? 'السعر (د.إ):' : 'Price (AED):'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.5"
+                          placeholder={isArabic ? tier.priceHint : 'e.g. 10'}
+                          value={planInputs[tier.id].priceAed}
+                          onChange={(e) =>
+                            setPlanInputs((prev) => ({
+                              ...prev,
+                              [tier.id]: { ...prev[tier.id], priceAed: e.target.value },
+                            }))
+                          }
+                          className="w-full h-9 px-2.5 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-metric font-bold text-[#1C1917] focus:outline-none focus:border-[#9E1B28]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-bold text-[#57534E]">
+                          {isArabic ? 'العمولة (%):' : 'Commission (%):'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.5"
+                          placeholder={isArabic ? tier.commHint : 'e.g. 9'}
+                          value={planInputs[tier.id].commissionPercent}
+                          onChange={(e) =>
+                            setPlanInputs((prev) => ({
+                              ...prev,
+                              [tier.id]: { ...prev[tier.id], commissionPercent: e.target.value },
+                            }))
+                          }
+                          className="w-full h-9 px-2.5 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-metric font-bold text-[#9E1B28] focus:outline-none focus:border-[#9E1B28]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-bold text-[#57534E]">
+                        {isArabic ? 'وصف الباقة المختصر:' : 'Short Tagline (AR):'}
+                      </label>
+                      <input
+                        type="text"
+                        value={planInputs[tier.id].taglineAr}
+                        onChange={(e) =>
+                          setPlanInputs((prev) => ({
+                            ...prev,
+                            [tier.id]: { ...prev[tier.id], taglineAr: e.target.value },
+                          }))
+                        }
+                        className="w-full h-8 px-2.5 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-[11px] text-[#1C1917] focus:outline-none focus:border-[#9E1B28]"
+                      />
+                    </div>
+
+                    <div className="space-y-1 flex-1">
+                      <label className="block text-[11px] font-bold text-[#57534E]">
+                        {isArabic ? 'مزايا الباقة (كل ميزة في سطر):' : 'Plan Perks (1 per line):'}
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={planInputs[tier.id].featuresArText}
+                        onChange={(e) =>
+                          setPlanInputs((prev) => ({
+                            ...prev,
+                            [tier.id]: { ...prev[tier.id], featuresArText: e.target.value },
+                          }))
+                        }
+                        className="w-full p-2 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-[11px] text-[#1C1917] leading-relaxed focus:outline-none focus:border-[#9E1B28] resize-none"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {plansSaveError && (
+                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px] font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
+                  <span>{plansSaveError}</span>
+                </div>
+              )}
+
+              {plansSaveNotice && (
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11px] font-bold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
+                  <span>{plansSaveNotice}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={isSavingPlans}
+                onClick={() => void handleSaveSubscriptionPlansOnly()}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] disabled:opacity-60 text-white font-headline font-bold text-xs shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[#F4C430]" />
+                <span>
+                  {isSavingPlans
+                    ? isArabic
+                      ? 'جاري الحفظ في قاعدة البيانات...'
+                      : 'Saving to database...'
+                    : isArabic
+                      ? 'حفظ أسعار الباقات ونسب العمولات في قاعدة البيانات فوراً ✓'
+                      : 'Save Plans & Commissions Live to Database ✓'}
+                </span>
+              </button>
+            </div>
+
             {/* Business Name (AR & EN) & Support Phone */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-1.5">
@@ -3006,6 +3559,167 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               </div>
               {backupNotice && (
                 <p className="text-[11px] font-bold text-emerald-700">{backupNotice}</p>
+              )}
+            </div>
+
+            {/* Automatic WhatsApp Store Alerts Setup & Live Connection Test Card */}
+            <div className="p-4 rounded-xl border-2 border-emerald-200 bg-emerald-50/40 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                  <MessageSquare className="w-4 h-4 text-[#059669]" />
+                  <span>
+                    {isArabic
+                      ? 'ربط إشعارات الواتساب التلقائية للمتاجر (الطلبات + انتهاء الاشتراك):'
+                      : 'Automatic WhatsApp Store Alerts (Orders + Subscription Expiry):'}
+                  </span>
+                </span>
+                <span
+                  className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                    opsStatus?.services?.whatsappConfigured
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                  }`}
+                >
+                  {opsStatus?.services?.whatsappConfigured
+                    ? isArabic
+                      ? 'متصل ومفعّل ✓'
+                      : 'Connected & Live ✓'
+                    : isArabic
+                      ? 'بانتظار مفتاحي Meta في Render ⏳'
+                      : 'Pending Meta Keys in Render ⏳'}
+                </span>
+              </div>
+
+              <div className="p-3 rounded-lg bg-white border border-emerald-200/80 text-[11px] text-slate-700 space-y-1.5 leading-relaxed">
+                <p className="font-bold text-slate-900">
+                  {isArabic
+                    ? 'طريقة التفعيل (مرة واحدة في Render Environment):'
+                    : 'One-Time Setup in Render Environment:'}
+                </p>
+                <ol className="list-decimal list-inside space-y-1">
+                  <li>
+                    {isArabic
+                      ? 'من حساب Meta for Developers (WhatsApp Business) انسخي التوكن الدائم وضعيه في: META_WHATSAPP_TOKEN'
+                      : 'Copy your permanent token from Meta for Developers into: META_WHATSAPP_TOKEN'}
+                  </li>
+                  <li>
+                    {isArabic
+                      ? 'انسخي رقم معرّف الهاتف (Phone Number ID) وضعيه في: META_WHATSAPP_PHONE_ID'
+                      : 'Copy your Phone Number ID into: META_WHATSAPP_PHONE_ID'}
+                  </li>
+                  <li>
+                    {isArabic
+                      ? 'اضغطي Save Changes في Render — بعدها ستصل رسائل الطلبات الجديدة وتنبيهات انتهاء الاشتراك الشهري تلقائياً لواتساب كل متجر.'
+                      : 'Click Save Changes in Render — stores will automatically receive new order alerts and monthly subscription expiry reminders.'}
+                  </li>
+                </ol>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="tel"
+                  dir="ltr"
+                  value={waTestPhone}
+                  onChange={(e) => setWaTestPhone(e.target.value)}
+                  placeholder="+971501234567"
+                  className="flex-1 h-9 px-3 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-emerald-600"
+                />
+                <button
+                  type="button"
+                  disabled={waTestSending}
+                  onClick={async () => {
+                    setWaTestSending(true);
+                    setWaTestFeedback(null);
+                    try {
+                      const headers = await getAuthHeaders();
+                      const res = await fetch('/api/payments/whatsapp-test', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify({ phone: waTestPhone }),
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.success) {
+                        setWaTestFeedback({ ok: true, text: data.message || 'تم إرسال رسالة التجربة بنجاح ✓' });
+                      } else {
+                        setWaTestFeedback({
+                          ok: false,
+                          text: data.error || data.reason || 'تعذر إرسال رسالة التجربة.',
+                        });
+                      }
+                    } catch {
+                      setWaTestFeedback({ ok: false, text: 'تعذر الاتصال بالخادم.' });
+                    } finally {
+                      setWaTestSending(false);
+                    }
+                  }}
+                  className="h-9 px-4 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>
+                    {waTestSending
+                      ? isArabic
+                        ? 'جاري الإرسال...'
+                        : 'Sending...'
+                      : isArabic
+                        ? 'تجربة إرسال واتساب الآن'
+                        : 'Send Test WhatsApp'}
+                  </span>
+                </button>
+              </div>
+
+              {waTestFeedback && (
+                <p className={`text-[11px] font-bold ${waTestFeedback.ok ? 'text-emerald-700' : 'text-amber-800'}`}>
+                  {waTestFeedback.text}
+                </p>
+              )}
+
+              <div className="pt-2 border-t border-emerald-200/70 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-600">
+                  {isArabic
+                    ? 'فحص المتاجر التي انتهى اشتراكها الشهري وإرسال تذكير التجديد عبر زينا على واتسابها:'
+                    : 'Scan expired monthly plans and send Ziina renewal alerts on WhatsApp:'}
+                </span>
+                <button
+                  type="button"
+                  disabled={expiryReminderSending}
+                  onClick={async () => {
+                    setExpiryReminderSending(true);
+                    setExpiryReminderFeedback(null);
+                    try {
+                      const headers = await getAuthHeaders();
+                      const res = await fetch('/api/payments/subscription-send-expiry-alerts', {
+                        method: 'POST',
+                        headers,
+                      });
+                      const data = await res.json();
+                      if (res.ok && data.success) {
+                        setExpiryReminderFeedback(
+                          isArabic
+                            ? `تم فحص ${data.checked} اشتراك — منتهية: ${data.expiredCount} • تم إرسال ${data.notified} رسالة واتساب.`
+                            : `Scanned ${data.checked} plans — expired: ${data.expiredCount} • WhatsApp alerts sent: ${data.notified}.`
+                        );
+                      } else {
+                        setExpiryReminderFeedback(data.error || 'تعذر تنفيذ الفحص.');
+                      }
+                    } catch {
+                      setExpiryReminderFeedback('تعذر الاتصال بالخادم.');
+                    } finally {
+                      setExpiryReminderSending(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-900 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  {expiryReminderSending
+                    ? isArabic
+                      ? 'جاري الفحص...'
+                      : 'Checking...'
+                    : isArabic
+                      ? 'إرسال تنبيهات انتهاء الاشتراك الآن'
+                      : 'Send Expiry Alerts Now'}
+                </button>
+              </div>
+              {expiryReminderFeedback && (
+                <p className="text-[11px] font-bold text-emerald-800">{expiryReminderFeedback}</p>
               )}
             </div>
 

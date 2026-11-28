@@ -89,6 +89,10 @@
         "pointsDiscountFils": { "type": "number" },
         "vatFils": { "type": "number" },
         "totalFils": { "type": "number" },
+        "commissionPercentAtOrder": { "type": "number" },
+        "platformCommissionFils": { "type": "number" },
+        "merchantEarningsFils": { "type": "number" },
+        "subscriptionTierAtOrder": { "type": "string", "enum": ["normal", "pro", "max", "custom"] },
         "status": {
           "type": "string",
           "enum": ["placed", "accepted", "preparing", "ready", "picked_up", "delivered", "completed", "cancelled"]
@@ -116,6 +120,7 @@
         "expiryTime": { "type": "string", "maxLength": 64 },
         "allergens": { "type": "string", "maxLength": 500 },
         "ingredients": { "type": "string", "maxLength": 1000 },
+        "offerType": { "type": "string", "enum": ["surplus", "discounted"] },
         "status": { "type": "string", "enum": ["active", "sold_out", "paused", "expired"] },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -134,6 +139,15 @@
         "nameAr": { "type": "string", "maxLength": 160 },
         "category": { "type": "string", "maxLength": 64 },
         "commissionPercent": { "type": "number" },
+        "subscriptionTier": { "type": "string", "enum": ["normal", "pro", "max", "custom"] },
+        "subscriptionStatus": { "type": "string", "enum": ["active", "pending", "cancelled", "expired"] },
+        "subscriptionStartedAt": { "type": "string", "maxLength": 64 },
+        "subscriptionRenewsAt": { "type": "string", "maxLength": 64 },
+        "autoRenew": { "type": "boolean" },
+        "lastSubscriptionPaymentId": { "type": "string", "maxLength": 160 },
+        "lastSubscriptionAmountAed": { "type": "number" },
+        "subscriptionPaymentProvider": { "type": "string", "enum": ["ziina", "stripe", "sandbox", "admin"] },
+        "isOpen": { "type": "boolean" },
         "isVerified": { "type": "boolean" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -163,6 +177,7 @@
         "supportPhoneE164": { "type": "string", "maxLength": 32 },
         "defaultCommissionPercent": { "type": "number" },
         "sequentialInvoiceCounter": { "type": "number" },
+        "subscriptionPlans": { "type": "object" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["businessName", "supportPhoneE164", "defaultCommissionPercent", "updatedAt"]
@@ -199,6 +214,20 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["merchantId", "username", "salt", "secretHash", "disabled", "tokenVersion", "createdAt", "updatedAt"]
+    },
+    "MerchantSubscription": {
+      "title": "Server-Only Merchant Recurring Billing Record",
+      "description": "Stores Stripe subscription and customer IDs strictly server-side for automated monthly renewals and plan switching",
+      "type": "object",
+      "properties": {
+        "merchantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tier": { "type": "string", "enum": ["normal", "pro", "max"] },
+        "stripeCustomerId": { "type": "string", "maxLength": 128 },
+        "stripeSubscriptionId": { "type": "string", "maxLength": 128 },
+        "autoRenew": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["merchantId", "tier", "autoRenew", "updatedAt"]
     }
   },
   "firestore": {
@@ -233,6 +262,10 @@
     "/merchant_credentials/{merchantId}": {
       "schema": { "$ref": "#/entities/MerchantCredential" },
       "description": "Server-only restaurant login credentials (scrypt hash + per-merchant salt); client read/write strictly denied"
+    },
+    "/merchant_subscriptions/{merchantId}": {
+      "schema": { "$ref": "#/entities/MerchantSubscription" },
+      "description": "Server-only recurring subscription provider IDs (Stripe subscription/customer IDs); client read/write strictly denied"
     },
     "/commission_logs/{logId}": {
       "schema": { "$ref": "#/entities/CommissionLog" },

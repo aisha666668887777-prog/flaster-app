@@ -24,6 +24,8 @@ import {
 import { awardPurchaseReward, refundRedeemedPoints } from './loyaltyService.ts';
 import { MIN_MERCHANT_ITEM_PRICE_FILS } from '../config/platformConfig.ts';
 import { sendOrderConfirmationEmail } from './emailService.ts';
+import { getMerchantContactForAlert } from './financeService.ts';
+import { sendMerchantOrderWhatsAppAlert } from './whatsappService.ts';
 import { recordOpsLog } from './opsService.ts';
 
 const router = express.Router();
@@ -328,7 +330,7 @@ router.post('/create', async (req, res) => {
     if (recipientEmail && orderResult.order) {
       void sendOrderConfirmationEmail({
         toEmail: recipientEmail,
-        customerName: orderResult.order.customerName || customerName || 'عميل فليستر',
+        customerName: orderResult.order.customerName || customerName || 'عميل فلاستر',
         orderId: orderResult.order.id,
         merchantName:
           orderResult.order.item?.merchant?.nameAr ||
@@ -338,6 +340,41 @@ router.post('/create', async (req, res) => {
         pickupCode: orderResult.order.pickupCode || '',
         paymentMethod: orderResult.order.paymentMethod || 'apple_pay',
       });
+    }
+
+    // Automatic WhatsApp order alert to the partner store's registered WhatsApp number
+    if (orderResult.order) {
+      const createdOrder = orderResult.order;
+      void (async () => {
+        const contact = await getMerchantContactForAlert(String(merchantId));
+        if (!contact?.phone) return;
+        const itemTitleAr =
+          createdOrder.item?.title?.ar ||
+          createdOrder.item?.title?.en ||
+          'منتج من المتجر';
+        const pickupWindow =
+          createdOrder.pickupStart && createdOrder.pickupEnd
+            ? `${createdOrder.pickupStart} - ${createdOrder.pickupEnd}`
+            : undefined;
+        await sendMerchantOrderWhatsAppAlert({
+          merchantPhone: contact.phone,
+          merchantNameAr:
+            contact.nameAr ||
+            createdOrder.item?.merchant?.nameAr ||
+            createdOrder.item?.merchant?.name ||
+            String(merchantId),
+          orderId: createdOrder.id,
+          orderCode: createdOrder.code || createdOrder.id,
+          pickupCode: createdOrder.pickupCode,
+          itemTitleAr,
+          quantity: createdOrder.quantity || 1,
+          totalAed: createdOrder.totalAed || 0,
+          paymentMethod: createdOrder.paymentMethod || 'apple_pay',
+          customerName: createdOrder.customerName || customerName,
+          customerPhone: createdOrder.customerPhone || customerPhone,
+          pickupWindow,
+        });
+      })();
     }
 
     return res.status(201).json(orderResult);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, CheckCircle2, Star, ShoppingCart, MapPin, Heart } from 'lucide-react';
+import { Clock, CheckCircle2, Star, ShoppingCart, MapPin, Heart, Leaf, Tag } from 'lucide-react';
 import { SurplusItem, Language } from '../types';
 import { translations } from '../translations';
 import { getCustomerItemPriceAed } from '../config/platformConfig';
@@ -8,6 +8,7 @@ interface SurplusCardProps {
   item: SurplusItem;
   lang: Language;
   isFavorite: boolean;
+  isStoreClosed?: boolean;
   onToggleFavorite: (itemId: string) => void;
   onSelect: (item: SurplusItem) => void;
   onQuickAdd: (item: SurplusItem) => void;
@@ -17,10 +18,12 @@ export const SurplusCard: React.FC<SurplusCardProps> = ({
   item,
   lang,
   isFavorite,
+  isStoreClosed = false,
   onToggleFavorite,
   onSelect,
   onQuickAdd,
 }) => {
+  const storeClosed = isStoreClosed || item.merchant.isOpen === false;
   const t = translations[lang];
   const isArabic = lang === 'ar';
 
@@ -105,6 +108,30 @@ export const SurplusCard: React.FC<SurplusCardProps> = ({
                     : `Save ${savedAmount} ${t.currency}`}
           </span>
         </div>
+
+        {/* Closed Store Overlay Pill */}
+        {storeClosed && (
+          <div className="absolute inset-0 bg-stone-950/45 flex items-center justify-center pointer-events-none">
+            <span className="px-3.5 py-1.5 rounded-xl bg-stone-900/95 text-white text-xs font-extrabold border border-white/20 shadow-lg">
+              {isArabic ? 'المتجر مغلق حالياً' : 'Store Closed'}
+            </span>
+          </div>
+        )}
+
+        {/* Section Badge (Surplus vs Deals & Discounts) at Bottom-Inline-End */}
+        <div className="absolute bottom-2.5 end-3">
+          {item.offerType === 'discounted' ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F4C430] text-[#2D2200] text-[10px] font-extrabold shadow-sm border border-[#D4A017]">
+              <Tag className="w-3 h-3 text-[#9E1B28]" />
+              <span>{isArabic ? 'عروض وتخفيضات' : 'Deals & Discounts'}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#6E8462] text-white text-[10px] font-extrabold shadow-sm border border-white/30">
+              <Leaf className="w-3 h-3 text-[#FEF9E1]" />
+              <span>{isArabic ? 'قسم الفائض' : 'Surplus'}</span>
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Card Body */}
@@ -168,13 +195,13 @@ export const SurplusCard: React.FC<SurplusCardProps> = ({
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                onQuickAdd(item);
+                if (!storeClosed) onQuickAdd(item);
               }}
-              disabled={item.stockRemaining <= 0}
-              className="h-10 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] disabled:bg-stone-200 disabled:text-stone-400 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+              disabled={item.stockRemaining <= 0 || storeClosed}
+              className="h-10 px-4 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] disabled:bg-stone-200 disabled:text-stone-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer disabled:cursor-not-allowed"
             >
               <ShoppingCart className="w-3.5 h-3.5" />
-              <span>{t.quickAdd}</span>
+              <span>{storeClosed ? (isArabic ? 'مغلق' : 'Closed') : t.quickAdd}</span>
             </button>
           </div>
         </div>

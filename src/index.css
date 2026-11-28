@@ -57,6 +57,13 @@
 .bg-\[\#FAF7F2\] { background-color: var(--flaster-canvas); }
 .border-\[\#EAE4DC\] { border-color: var(--flaster-border); }
 
+/* Dark Mode Support: Pure black page background only, keeping all UI components normal */
+.dark,
+.dark body,
+.dark .flaster-page-canvas {
+  background-color: #000000 !important;
+}
+
 .font-headline {
   font-family: var(--font-headline);
 }

@@ -23,9 +23,66 @@ import {
   DEFAULT_PLATFORM_SETTINGS,
   MIN_MERCHANT_ITEM_PRICE_FILS,
   PlatformSettings,
+  SubscriptionPlansConfig,
+  SubscriptionTierId,
   aedToFils,
   filsToAed,
 } from '../config/platformConfig';
+
+function sanitizeStringArray(raw: unknown, maxItems = 8, maxLen = 160): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((x): x is string => typeof x === 'string')
+    .map((x) => x.trim().slice(0, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function sanitizeSubscriptionPlans(raw: unknown): SubscriptionPlansConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const tiers: SubscriptionTierId[] = ['normal', 'pro', 'max'];
+  const defaultNames: Record<SubscriptionTierId, string> = {
+    normal: 'Normal',
+    pro: 'Pro',
+    max: 'Max',
+  };
+  const result: Partial<SubscriptionPlansConfig> = {};
+  for (const tier of tiers) {
+    const entry = obj[tier];
+    if (!entry || typeof entry !== 'object') return undefined;
+    const e = entry as Record<string, unknown>;
+    const priceAed = Number(e.priceAed);
+    const commissionPercent = Number(e.commissionPercent);
+    if (
+      !Number.isFinite(priceAed) ||
+      priceAed < 0 ||
+      !Number.isFinite(commissionPercent) ||
+      commissionPercent < 0 ||
+      commissionPercent > 100
+    ) {
+      return undefined;
+    }
+    const featuresAr = sanitizeStringArray(e.featuresAr);
+    const featuresEn = sanitizeStringArray(e.featuresEn);
+    result[tier] = {
+      id: tier,
+      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim().slice(0, 40) : defaultNames[tier],
+      priceAed: Number(priceAed.toFixed(2)),
+      commissionPercent: Number(commissionPercent.toFixed(2)),
+      ...(typeof e.taglineAr === 'string' && e.taglineAr.trim() ? { taglineAr: e.taglineAr.trim().slice(0, 140) } : {}),
+      ...(typeof e.taglineEn === 'string' && e.taglineEn.trim() ? { taglineEn: e.taglineEn.trim().slice(0, 140) } : {}),
+      ...(featuresAr ? { featuresAr } : {}),
+      ...(featuresEn ? { featuresEn } : {}),
+      includesManagedSetup:
+        typeof e.includesManagedSetup === 'boolean' ? e.includesManagedSetup : tier === 'pro' || tier === 'max',
+      includesHomeSpotlight:
+        typeof e.includesHomeSpotlight === 'boolean' ? e.includesHomeSpotlight : tier === 'max',
+    };
+  }
+  return result as SubscriptionPlansConfig;
+}
 
 /**
  * Checks whether an item's expiryTime has passed.
@@ -89,6 +146,7 @@ export function mapFirestoreToSurplusItem(docData: FirestoreSurplusItem): Surplu
       lng: 55.9754,
     },
     category: docData.category || 'bakery',
+    offerType: docData.offerType === 'discounted' ? 'discounted' : 'surplus',
     imageUrl:
       docData.imageUrl ||
       'https://images.unsplash.com/photo-1555507036-ab1f4038808a?w=800&auto=format&fit=crop&q=80',
@@ -679,6 +737,41 @@ export function subscribeToMerchantPartners(
               neighborhoodAr: data.neighborhoodAr || 'رأس الخيمة',
               commissionPercent:
                 typeof data.commissionPercent === 'number' ? data.commissionPercent : 15,
+              subscriptionTier:
+                data.subscriptionTier === 'normal' ||
+                data.subscriptionTier === 'pro' ||
+                data.subscriptionTier === 'max' ||
+                data.subscriptionTier === 'custom'
+                  ? data.subscriptionTier
+                  : undefined,
+              subscriptionStatus:
+                data.subscriptionStatus === 'active' ||
+                data.subscriptionStatus === 'pending' ||
+                data.subscriptionStatus === 'cancelled' ||
+                data.subscriptionStatus === 'expired'
+                  ? data.subscriptionStatus
+                  : undefined,
+              subscriptionStartedAt:
+                typeof data.subscriptionStartedAt === 'string' ? data.subscriptionStartedAt : undefined,
+              subscriptionRenewsAt:
+                typeof data.subscriptionRenewsAt === 'string' ? data.subscriptionRenewsAt : undefined,
+              autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : undefined,
+              lastSubscriptionPaymentId:
+                typeof data.lastSubscriptionPaymentId === 'string'
+                  ? data.lastSubscriptionPaymentId
+                  : undefined,
+              lastSubscriptionAmountAed:
+                typeof data.lastSubscriptionAmountAed === 'number'
+                  ? data.lastSubscriptionAmountAed
+                  : undefined,
+              subscriptionPaymentProvider:
+                data.subscriptionPaymentProvider === 'ziina' ||
+                data.subscriptionPaymentProvider === 'stripe' ||
+                data.subscriptionPaymentProvider === 'sandbox' ||
+                data.subscriptionPaymentProvider === 'admin'
+                  ? data.subscriptionPaymentProvider
+                  : undefined,
+              isOpen: data.isOpen !== false,
               isVerified: Boolean(data.isVerified ?? true),
               totalSalesAed:
                 typeof data.totalSalesFils === 'number'
@@ -727,6 +820,7 @@ export function subscribeToPlatformSettings(
           onUpdate({
             ...DEFAULT_PLATFORM_SETTINGS,
             businessName: data.businessName || DEFAULT_PLATFORM_SETTINGS.businessName,
+            businessNameEn: data.businessNameEn || data.businessName || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
             businessNameAr: data.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
             trn: typeof data.trn === 'string' ? data.trn : DEFAULT_PLATFORM_SETTINGS.trn,
             supportPhoneE164:
@@ -742,6 +836,7 @@ export function subscribeToPlatformSettings(
               typeof data.sequentialInvoiceCounter === 'number'
                 ? data.sequentialInvoiceCounter
                 : DEFAULT_PLATFORM_SETTINGS.sequentialInvoiceCounter,
+            subscriptionPlans: sanitizeSubscriptionPlans(data.subscriptionPlans),
           });
         } else {
           onUpdate(DEFAULT_PLATFORM_SETTINGS);
@@ -766,37 +861,39 @@ export async function savePlatformSettingsToFirestore(
 ): Promise<void> {
   const path = 'settings/global';
   try {
-    await setDoc(
-      doc(db, 'settings', 'global'),
-      {
-        businessName: settings.businessName || settings.businessNameEn || DEFAULT_PLATFORM_SETTINGS.businessName,
-        businessNameEn: settings.businessNameEn || settings.businessName || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
-        businessNameAr: settings.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
-        trn: (settings.trn ?? DEFAULT_PLATFORM_SETTINGS.trn).slice(0, 32),
-        supportPhoneE164: (
-          settings.supportPhoneE164 || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164
-        ).slice(0, 32),
-        supportWhatsappDigits: (
-          settings.supportWhatsappDigits || DEFAULT_PLATFORM_SETTINGS.supportWhatsappDigits
-        ).slice(0, 32),
-        supportEmail: (settings.supportEmail || DEFAULT_PLATFORM_SETTINGS.supportEmail).slice(
-          0,
-          120
-        ),
-        vatRatePercent: 5,
-        defaultCommissionPercent:
-          typeof settings.defaultCommissionPercent === 'number'
-            ? settings.defaultCommissionPercent
-            : 15,
-        sequentialInvoiceCounter:
-          typeof settings.sequentialInvoiceCounter === 'number'
-            ? settings.sequentialInvoiceCounter
-            : 1001,
-        updatedBy: changedBy || 'admin',
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
+    const cleanPlans = sanitizeSubscriptionPlans(settings.subscriptionPlans);
+    const payload: Record<string, unknown> = {
+      businessName: settings.businessName || settings.businessNameEn || DEFAULT_PLATFORM_SETTINGS.businessName,
+      businessNameEn: settings.businessNameEn || settings.businessName || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
+      businessNameAr: settings.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
+      trn: (settings.trn ?? DEFAULT_PLATFORM_SETTINGS.trn).slice(0, 32),
+      supportPhoneE164: (
+        settings.supportPhoneE164 || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164
+      ).slice(0, 32),
+      supportWhatsappDigits: (
+        settings.supportWhatsappDigits || DEFAULT_PLATFORM_SETTINGS.supportWhatsappDigits
+      ).slice(0, 32),
+      supportEmail: (settings.supportEmail || DEFAULT_PLATFORM_SETTINGS.supportEmail).slice(
+        0,
+        120
+      ),
+      vatRatePercent: 5,
+      defaultCommissionPercent:
+        typeof settings.defaultCommissionPercent === 'number'
+          ? settings.defaultCommissionPercent
+          : 15,
+      sequentialInvoiceCounter:
+        typeof settings.sequentialInvoiceCounter === 'number'
+          ? settings.sequentialInvoiceCounter
+          : 1001,
+      updatedBy: changedBy || 'admin',
+      updatedAt: new Date().toISOString(),
+    };
+    if (cleanPlans) {
+      payload.subscriptionPlans = cleanPlans;
+    }
+
+    await setDoc(doc(db, 'settings', 'global'), payload, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -927,6 +1024,18 @@ export async function saveOrderToFirestore(order: Order, customerUid?: string): 
       updatedAt: nowIso,
     };
 
+    if (typeof order.commissionPercentAtOrder === 'number' && Number.isFinite(order.commissionPercentAtOrder)) {
+      safePayload.commissionPercentAtOrder = Number(order.commissionPercentAtOrder.toFixed(2));
+    }
+    if (typeof order.platformCommissionFils === 'number' && Number.isFinite(order.platformCommissionFils)) {
+      safePayload.platformCommissionFils = Math.max(0, Math.round(order.platformCommissionFils));
+    }
+    if (typeof order.merchantEarningsFils === 'number' && Number.isFinite(order.merchantEarningsFils)) {
+      safePayload.merchantEarningsFils = Math.max(0, Math.round(order.merchantEarningsFils));
+    }
+    if (order.subscriptionTierAtOrder) {
+      safePayload.subscriptionTierAtOrder = order.subscriptionTierAtOrder;
+    }
     if (order.refundReason) {
       safePayload.refundReason = order.refundReason.slice(0, 240);
     }
@@ -953,6 +1062,7 @@ export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner):
       neighborhood: merchant.neighborhood,
       neighborhoodAr: merchant.neighborhoodAr,
       commissionPercent: merchant.commissionPercent,
+      isOpen: merchant.isOpen !== false,
       isVerified: Boolean(merchant.isVerified),
       totalSalesAed: merchant.totalSalesAed || 0,
       totalSalesFils: merchant.totalSalesFils ?? Math.round((merchant.totalSalesAed || 0) * 100),
@@ -960,6 +1070,7 @@ export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner):
       rating: merchant.rating || 5.0,
       updatedAt: new Date().toISOString(),
     };
+    if (merchant.subscriptionTier) payload.subscriptionTier = merchant.subscriptionTier;
     if (merchant.username) payload.username = merchant.username.slice(0, 80);
     if (typeof merchant.disabled === 'boolean') payload.disabled = merchant.disabled;
     if (merchant.phone) payload.phone = merchant.phone;
@@ -973,6 +1084,29 @@ export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner):
     await setDoc(doc(db, 'merchants', merchant.id), payload, { merge: true });
   } catch (err) {
     console.warn('[Firestore] Deferred merchant write (backend authoritative):', err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Updates only a merchant's Open/Closed status in Firestore /merchants/{merchantId}.
+ */
+export async function updateMerchantOpenStatusInFirestore(
+  merchantId: string,
+  isOpen: boolean
+): Promise<boolean> {
+  try {
+    await setDoc(
+      doc(db, 'merchants', merchantId),
+      {
+        isOpen: Boolean(isOpen),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred merchant open-status write (backend authoritative):', err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -1021,6 +1155,7 @@ export async function saveSurplusItemToFirestore(item: SurplusItem): Promise<voi
       descriptionEn: (item.description?.en || '').slice(0, 1000),
       descriptionAr: (item.description?.ar || '').slice(0, 1000),
       category: item.category || 'gourmet',
+      offerType: item.offerType === 'discounted' ? 'discounted' : 'surplus',
       imageUrl: (item.imageUrl || '').slice(0, 500000),
       originalPriceFils,
       discountedPriceFils,

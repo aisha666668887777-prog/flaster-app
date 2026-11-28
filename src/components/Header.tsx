@@ -23,6 +23,9 @@ import {
   Globe,
   Check,
   Share2,
+  Sun,
+  Moon,
+  QrCode,
 } from 'lucide-react';
 
 import { Language, DynamicRegion, CustomerProfile } from '../types';
@@ -59,6 +62,9 @@ interface HeaderProps {
   onOpenLegalTab?: (tab: 'privacy' | 'terms' | 'refund' | 'food_safety' | 'contact') => void;
   onLogoutCustomer?: () => void;
   onOpenPartnerModal?: () => void;
+  isDarkMode?: boolean;
+  onToggleDarkMode?: () => void;
+  onOpenWebsiteQR?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -82,6 +88,9 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenLegalTab,
   onLogoutCustomer,
   onOpenPartnerModal,
+  isDarkMode = false,
+  onToggleDarkMode,
+  onOpenWebsiteQR,
 }) => {
   const { currentUser } = useAuth();
   const activeUserEmail = (customerProfile?.email || currentUser?.email || '').toLowerCase();
@@ -601,6 +610,60 @@ export const Header: React.FC<HeaderProps> = ({
 
                 {/* Direct App Install Card inside Sidebar */}
                 <PWAInstallButton lang={lang} variant="sidebar" />
+
+                {/* Dark Mode Toggle Button */}
+                {onToggleDarkMode && (
+                  <button
+                    type="button"
+                    {...bindTap(() => {
+                      onToggleDarkMode();
+                    })}
+                    style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
+                    className="pwa-touch-btn w-full p-3 rounded-xl bg-[#FAF7F2] hover:bg-amber-50/60 border border-[#EAE4DC] flex items-center justify-between text-[#1C1917] font-bold cursor-pointer transition-all"
+                  >
+                    <div className="flex items-center gap-3 pointer-events-none">
+                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${isDarkMode ? 'bg-[#F4C430] text-[#2D2200]' : 'bg-stone-900 text-amber-300'}`}>
+                        {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                      </div>
+                      <span className="text-xs">
+                        {isArabic ? (isDarkMode ? 'الوضع العادي (فاتح)' : 'الوضع الداكن (ليلي)') : (isDarkMode ? 'Light Mode' : 'Dark Mode')}
+                      </span>
+                    </div>
+                    <span className={`text-[10px] px-2 py-1 rounded-md font-mono font-bold pointer-events-none ${isDarkMode ? 'bg-stone-900 text-amber-300' : 'bg-stone-200 text-stone-700'}`}>
+                      {isDarkMode ? '🌙 ON' : '☀️ OFF'}
+                    </span>
+                  </button>
+                )}
+
+                {/* Official Website QR Code Button (https://flaster.ae) */}
+                {onOpenWebsiteQR && (
+                  <button
+                    type="button"
+                    {...bindTap(() => {
+                      setSidebarOpen(false);
+                      onOpenWebsiteQR();
+                    })}
+                    style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
+                    className="pwa-touch-btn w-full p-3 rounded-xl bg-[#FEF9E1] hover:bg-[#F4C430]/35 border border-[#F4C430] flex items-center justify-between text-[#2D2200] font-bold cursor-pointer transition-all"
+                  >
+                    <div className="flex items-center gap-3 pointer-events-none">
+                      <div className="w-8 h-8 rounded-lg bg-[#9E1B28] text-white flex items-center justify-center shrink-0">
+                        <QrCode className="w-4 h-4" />
+                      </div>
+                      <div className="text-start">
+                        <span className="block text-xs font-extrabold">
+                          {isArabic ? 'باركود QR لموقع فلاستر' : 'Flaster Website QR'}
+                        </span>
+                        <span className="block text-[10px] text-[#785A00] font-metric" dir="ltr">
+                          flaster.ae
+                        </span>
+                      </div>
+                    </div>
+                    <span className="text-[10px] px-2 py-1 rounded-md bg-[#9E1B28] text-white font-extrabold pointer-events-none">
+                      {isArabic ? 'مسح / تحميل' : 'Scan'}
+                    </span>
+                  </button>
+                )}
 
                 {/* Group 1: المعلومات والدعم */}
                 <div className="space-y-2">

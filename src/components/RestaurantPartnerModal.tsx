@@ -44,8 +44,8 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
 
   const whatsappHref = `https://wa.me/971504116994?text=${encodeURIComponent(
     isArabic
-      ? 'مرحباً إدارة فلاستر، أود الاستفسار عن تسجيل مطعمنا كشريك معتمد في منصة فلاستر برأس الخيمة.'
-      : 'Hello Flaster Team, I would like to inquire about registering our restaurant as an approved partner in Ras Al Khaimah.'
+      ? 'مرحباً إدارة فلاستر، أود الاستفسار عن تسجيل متجرنا كشريك معتمد في منصة فلاستر برأس الخيمة.'
+      : 'Hello Flaster Team, I would like to inquire about registering our store as an approved partner in Ras Al Khaimah.'
   )}`;
 
   return (
@@ -67,19 +67,19 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
           </button>
 
           <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs uppercase tracking-wider mb-2">
-            <ChefHat className="w-4 h-4" />
-            <span>{isArabic ? 'شراكة المطاعم والمخابز الفاخرة برأس الخيمة' : 'RAK Restaurant & Bakery Partnership'}</span>
+            <Store className="w-4 h-4" />
+            <span>{isArabic ? 'شراكة المتاجر، الأسواق، المخابز، المقاهي والمطاعم' : 'Partner Stores, Markets, Bakeries, Cafes & Restaurants'}</span>
           </div>
 
           <h2 className="text-xl sm:text-2xl font-black font-headline leading-tight">
             {isArabic 
-              ? 'حوّل فائض طعامك اليومي إلى أرباح حقيقية وعملاء جدد!'
-              : 'Turn Daily Surplus Food into Guaranteed Revenue!'}
+              ? 'حوّل الفائض والعروض المخفضة في متجرك إلى أرباح حقيقية وعملاء جدد!'
+              : 'Turn Daily Surplus & Discounted Products into Guaranteed Revenue!'}
           </h2>
           <p className="text-xs sm:text-sm text-slate-300 mt-1.5 leading-relaxed max-w-lg">
             {isArabic
-              ? 'انضم لمنصة فودكس وتخلص من خسائر الهدر الغذائي اليومي بنهاية كل وردية دون أي مجهود إضافي على طاقمك.'
-              : 'Join Fodex & Flaster platform to eliminate daily food waste losses at the end of every shift with zero extra effort.'}
+              ? 'انضم لمنصة فلاستر سواء كنت متجراً، سوبرماركت، مخبزاً، مقهى أو مطعماً، وبِع المنتجات المخفضة أو قريبة الصلاحية أو الفائض اليومي بكل سهولة.'
+              : 'Join Flaster whether you run a market, supermarket, bakery, cafe, or restaurant — sell discounted, near-expiry, or surplus products effortlessly.'}
           </p>
         </div>
 
@@ -95,10 +95,10 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
                 </div>
                 <div>
                   <h3 className="font-extrabold text-sm text-[#0F172A]">
-                    {isArabic ? 'حاسبة أرباح مطعمك التقديرية من الفائض' : 'Surplus Revenue Calculator'}
+                    {isArabic ? 'حاسبة أرباح متجرك التقديرية من الفائض والعروض' : 'Store Surplus & Deals Revenue Calculator'}
                   </h3>
                   <p className="text-[11px] text-[#64748B]">
-                    {isArabic ? 'كم يخسر مطعمك حالياً من رمي الطعام؟ وكم ستربح معنا؟' : 'See how much waste turns into pure profit'}
+                    {isArabic ? 'احسب العائد الإضافي الذي سيحققه متجرك شهرياً وسنوياً' : 'Estimate extra monthly & annual revenue for your store'}
                   </p>
                 </div>
               </div>
@@ -108,8 +108,8 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs font-bold text-[#0F172A]">
-                  <span>{isArabic ? 'الوجبات الفائضة يومياً:' : 'Daily Surplus Meals:'}</span>
-                  <span className="font-metric text-[#DC2626] font-extrabold text-sm">{dailySurplusMeals} {isArabic ? 'وجبة' : 'meals'}</span>
+                  <span>{isArabic ? 'المنتجات / العروض المباعة يومياً:' : 'Daily Items / Deals Sold:'}</span>
+                  <span className="font-metric text-[#DC2626] font-extrabold text-sm">{dailySurplusMeals} {isArabic ? 'قطعة' : 'items'}</span>
                 </div>
                 <input 
                   type="range" 
@@ -123,7 +123,7 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs font-bold text-[#0F172A]">
-                  <span>{isArabic ? 'متوسط سعر الصنف:' : 'Average Item Price:'}</span>
+                  <span>{isArabic ? 'متوسط سعر المنتج:' : 'Average Item Price:'}</span>
                   <span className="font-metric text-[#DC2626] font-extrabold text-sm">{averagePrice} {isArabic ? 'درهم' : 'AED'}</span>
                 </div>
                 <input 
@@ -148,7 +148,7 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
                   +{netMonthlyProfit.toLocaleString()} <span className="text-xs font-bold">{isArabic ? 'درهم' : 'AED'}</span>
                 </p>
                 <p className="text-[9px] text-[#059669] font-bold mt-0.5">
-                  {isArabic ? 'عوائد مباشرة لخزينة المطعم' : 'Direct revenue to kitchen'}
+                  {isArabic ? 'عوائد مباشرة لخزينة المتجر' : 'Direct revenue to your store'}
                 </p>
               </div>
 
@@ -160,7 +160,7 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
                   +{yearlyNetProfit.toLocaleString()} <span className="text-xs font-bold">{isArabic ? 'درهم' : 'AED'}</span>
                 </p>
                 <p className="text-[9px] text-[#059669] font-bold mt-0.5">
-                  {isArabic ? 'أموال كانت تذهب في سلة النفايات!' : 'Revenue recovered from 100% loss'}
+                  {isArabic ? 'مبيعات إضافية مسترجعة بدلاً من الهدر!' : 'Extra sales recovered instead of waste'}
                 </p>
               </div>
             </div>
@@ -170,7 +170,7 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
           <div className="space-y-3">
             <h4 className="font-extrabold text-sm text-[#0F172A] flex items-center gap-2">
               <Layers className="w-4 h-4 text-[#DC2626]" />
-              <span>{isArabic ? 'كيف يعمل النظام لمطعمك؟ (3 خطوات بسيطة)' : 'How it works for your kitchen:'}</span>
+              <span>{isArabic ? 'كيف يعمل النظام لمتجرك؟ (3 خطوات بسيطة)' : 'How it works for your store:'}</span>
             </h4>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -179,12 +179,12 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
                   1
                 </div>
                 <p className="font-extrabold text-xs text-[#0F172A]">
-                  {isArabic ? 'فائض فطور، غداء أو عشاء' : 'Breakfast, Lunch & Dinner Surplus'}
+                  {isArabic ? 'إضافة الفائض أو التخفيضات' : 'List Surplus or Discounted Deals'}
                 </p>
                 <p className="text-[11px] text-[#64748B] leading-relaxed">
                   {isArabic 
-                    ? 'من بداية اليوم أو خلال الوردية، يحدد الشيف الأصناف الفائضة الطازجة بكل مرونة وسرعة.'
-                    : 'From the start of the day or during shifts, chefs list fresh surplus items.'}
+                    ? 'أضف منتجاتك المخفضة أو قريبة الانتهاء أو الفائض اليومي لمدة يوم أو أسبوع أو حتى شهر كامل.'
+                    : 'List discounted, near-expiry, or daily surplus items for a day, a week, or even a full month.'}
                 </p>
               </div>
 
@@ -197,8 +197,8 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
                 </p>
                 <p className="text-[11px] text-[#64748B] leading-relaxed">
                   {isArabic 
-                    ? 'من الجوال بضغطة واحدة: تضع السعر المخفض وساعات الاستلام المتاحة للزبائن.'
-                    : '1-tap on mobile to set discount price and convenient pickup window.'}
+                    ? 'من الجوال بضغطة واحدة: تضع السعر المخفض وساعات الاستلام المتاحة للزبائن، وتصلك الطلبات فوراً على واتساب.'
+                    : '1-tap on mobile to set discount price and pickup hours, with instant WhatsApp order alerts.'}
                 </p>
               </div>
 
@@ -211,8 +211,8 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
                 </p>
                 <p className="text-[11px] text-[#64748B] leading-relaxed">
                   {isArabic 
-                    ? 'الزبون يحجز عبر التطبيق، ويتوجه للمطعم لاستلام وجبته المحددة مباشرة من الكاونتر.'
-                    : 'Customer reserves in-app and picks up the item directly at your counter.'}
+                    ? 'الزبون يحجز عبر التطبيق، ويتوجه لمتجرك لاستلام طلبه مباشرة من الكاونتر برمز الاستلام.'
+                    : 'Customer reserves in-app and picks up the order directly at your counter with a pickup code.'}
                 </p>
               </div>
             </div>
@@ -223,16 +223,16 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
             <div className="flex items-start gap-2 p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-[#0F172A]">{isArabic ? 'صفر تكاليف تأسيس أو اشتراك' : 'Zero Setup Fees'}</p>
-                <p className="text-[10px] text-slate-600">{isArabic ? 'مجاني 100%، وتخلص تام من خسائر الهدر' : '100% free signup, zero waste losses'}</p>
+                <p className="font-bold text-[#0F172A]">{isArabic ? 'انضمام مرن وباقات اختيارية للشركاء' : 'Flexible Onboarding & Partner Plans'}</p>
+                <p className="text-[10px] text-slate-600">{isArabic ? 'ابدأ مجاناً أو اختر باقة تشمل إضافة متجرك وصورك أو الظهور الإعلاني' : 'Start free or upgrade for managed setup or homepage showcase'}</p>
               </div>
             </div>
 
             <div className="flex items-start gap-2 p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl">
               <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-[#0F172A]">{isArabic ? 'عرض واضح للأصناف الطازجة' : 'Real Menu Item Showcase'}</p>
-                <p className="text-[10px] text-slate-600">{isArabic ? 'عرض الصنف بصورته الحقيقية وسعره الأصلي والمخفض' : 'Display authentic dishes with original and rescue prices'}</p>
+                <p className="font-bold text-[#0F172A]">{isArabic ? 'عرض واضح للمنتجات والعروض' : 'Authentic Product Showcase'}</p>
+                <p className="text-[10px] text-slate-600">{isArabic ? 'عرض المنتج بصورته الحقيقية وسعره الأصلي والمخفض' : 'Display real products with original and discounted prices'}</p>
               </div>
             </div>
 
@@ -240,22 +240,22 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
               <Coins className="w-4 h-4 text-purple-600 shrink-0 mt-0.5" />
               <div>
                 <p className="font-bold text-[#0F172A]">{isArabic ? 'مدفوعات فورية معتمدة' : 'Official Central Bank Payments'}</p>
-                <p className="text-[10px] text-slate-600">{isArabic ? 'تحويل الأرباح لحساب مطعمك البنكي بانتظام' : 'Secure payouts via licensed UAE payment infrastructure'}</p>
+                <p className="text-[10px] text-slate-600">{isArabic ? 'تحويل الأرباح لحساب متجرك البنكي بانتظام' : 'Secure payouts to your store bank account'}</p>
               </div>
             </div>
 
             <div className="flex items-start gap-2 p-2.5 bg-amber-50/70 border border-amber-200 rounded-xl">
               <Sparkles className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-[#0F172A]">{isArabic ? 'تسويق مجاني لمطعمك' : 'Free Brand Exposure'}</p>
-                <p className="text-[10px] text-slate-600">{isArabic ? 'آلاف العملاء الجدد في رأس الخيمة يتعرفون على مطعمك' : 'Attract new loyal customers across Ras Al Khaimah'}</p>
+                <p className="font-bold text-[#0F172A]">{isArabic ? 'وصول لآلاف العملاء في الإمارات' : 'Reach Thousands of Local Buyers'}</p>
+                <p className="text-[10px] text-slate-600">{isArabic ? 'عملاء جدد يكتشفون متجرك ومنتجاتك يومياً' : 'Attract new loyal customers to your store daily'}</p>
               </div>
             </div>
           </div>
 
         </div>
 
-        {/* Modal Sticky Footer Actions (WhatsApp only, kitchen preview removed as requested) */}
+        {/* Modal Sticky Footer Actions */}
         <div className="p-4 sm:p-5 border-t border-slate-200 bg-slate-50 flex items-center justify-center">
           <a
             href={whatsappHref}
@@ -264,7 +264,7 @@ export const RestaurantPartnerModal: React.FC<RestaurantPartnerModalProps> = ({
             className="w-full h-12 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-headline font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 active:scale-98 transition-all cursor-pointer"
           >
             <MessageCircle className="w-4 h-4" />
-            <span>{isArabic ? 'تواصل معنا لتسجيل مطعمك (واتساب)' : 'Chat with Us to Register (WhatsApp)'}</span>
+            <span>{isArabic ? 'تواصل معنا لتسجيل متجرك (واتساب)' : 'Chat with Us to Register Your Store (WhatsApp)'}</span>
           </a>
         </div>
 
