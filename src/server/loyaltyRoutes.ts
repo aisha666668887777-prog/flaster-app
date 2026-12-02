@@ -4,6 +4,7 @@ import {
   hydrateWalletFromFirestore,
   claimDailyLoginReward,
   claimSocialFollowReward,
+  approveSocialFollowReward,
   revokeSocialFollowReward,
   awardReviewReward,
   claimNewUserWelcomeBonus,
@@ -103,7 +104,8 @@ router.post('/daily-login', async (req, res) => {
 
 /**
  * 2b. POST /api/loyalty/social-follow
- * Awards 5 points per followed official Flaster platform (5 platforms max).
+ * Validates customer social handle and submits a PENDING verification request (0 instant points).
+ * Points (+5) are strictly awarded only after Admin approves via /admin/approve-social-follow.
  */
 router.post('/social-follow', async (req, res) => {
   try {
@@ -118,6 +120,29 @@ router.post('/social-follow', async (req, res) => {
       pageId,
       typeof handle === 'string' ? handle : undefined
     );
+    return res.status(result.success ? 200 : 400).json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: errorMsg });
+  }
+});
+
+/**
+ * 2c. POST /api/loyalty/admin/approve-social-follow (Admin only)
+ * Approves a pending follow claim and credits +5 points to the customer wallet.
+ */
+router.post('/admin/approve-social-follow', requireAdminAuth, async (req, res) => {
+  try {
+    const { customerId, pageId, handle } = req.body || {};
+    if (!customerId || typeof customerId !== 'string' || !pageId || typeof pageId !== 'string') {
+      return res.status(400).json({ success: false, error: 'customerId و pageId مطلوبان' });
+    }
+    await hydrateWalletFromFirestore(customerId);
+    const result = approveSocialFollowReward(
+      customerId,
+      pageId,
+      typeof handle === 'string' ? handle : undefined
+    );
     return res.json(result);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -126,7 +151,7 @@ router.post('/social-follow', async (req, res) => {
 });
 
 /**
- * 2c. POST /api/loyalty/admin/revoke-social-follow (Admin only)
+ * 2d. POST /api/loyalty/admin/revoke-social-follow (Admin only)
  * Deducts 5 points if customer unfollowed the platform.
  */
 router.post('/admin/revoke-social-follow', requireAdminAuth, async (req, res) => {

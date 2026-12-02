@@ -15,20 +15,19 @@ import {
 } from './adminAuth.ts';
 import { registerMerchantPartner, removeMerchantPartner } from './financeService.ts';
 import { getOpsDashboardData } from './opsService.ts';
+import { getEmailServiceStatus } from './emailService.ts';
+import {
+  confirmEmailVerification,
+  startEmailVerification,
+} from './emailVerificationService.ts';
+import { getWebPushConfigStatus } from './pushNotificationService.ts';
 
 const router = express.Router();
 
-// Server-side brute-force rate-limit & lockout trackers (Admin PIN & WhatsApp OTP)
+// Server-side brute-force rate-limit & lockout tracker (Admin PIN)
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
 const pinAttemptsByIp = new Map<string, { failedCount: number; lockedUntil: number }>();
-
-const MAX_OTP_SEND_PER_HOUR = 6;
-const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
-const otpSendByPhone = new Map<string, { lastSentAt: number; hourlyCount: number; windowStart: number }>();
-
-const MAX_OTP_VERIFY_ATTEMPTS = 5;
-const whatsappOtpStore = new Map<string, { code: string; expiresAt: number; failedAttempts: number }>();
 
 function getClientIp(req: express.Request): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -40,8 +39,6 @@ function getClientIp(req: express.Request): string {
 
 export function resetAuthRateLimitsForTest(): void {
   pinAttemptsByIp.clear();
-  otpSendByPhone.clear();
-  whatsappOtpStore.clear();
 }
 
 /**
@@ -166,7 +163,16 @@ router.get('/merchants', requireAdminAuth, (_req, res) => {
  */
 router.post('/merchants/create', requireAdminAuth, async (req, res) => {
   try {
-    const { merchantId, name, nameAr, phone, category, neighborhood, neighborhoodAr } = req.body || {};
+    const {
+      merchantId,
+      name,
+      nameAr,
+      phone,
+      notificationEmail,
+      category,
+      neighborhood,
+      neighborhoodAr,
+    } = req.body || {};
     const created = await createMerchantAccount({
       merchantId: typeof merchantId === 'string' ? merchantId : undefined,
       name: typeof name === 'string' && name.trim() ? name : String(nameAr || ''),
@@ -174,12 +180,20 @@ router.post('/merchants/create', requireAdminAuth, async (req, res) => {
       phone: typeof phone === 'string' ? phone : '',
     });
 
+    const cleanNotificationEmail =
+      typeof notificationEmail === 'string' && notificationEmail.includes('@')
+        ? notificationEmail.trim().toLowerCase()
+        : undefined;
+
     const partner = registerMerchantPartner({
       id: created.account.merchantId,
       username: created.account.username,
       name: created.account.name,
       nameAr: created.account.nameAr,
       phone: created.account.phone,
+      notificationEmail: cleanNotificationEmail,
+      pushEnabled: false,
+      pushSubscriptionCount: 0,
       disabled: false,
       category: category || 'restaurants_cafeterias',
       neighborhood: neighborhood || 'Ras Al Khaimah',
@@ -363,168 +377,63 @@ router.post('/assign-admin', async (req, res) => {
 });
 
 /**
- * Endpoint: Send Official WhatsApp OTP (with per-phone cooldown & hourly rate limiting)
+ * Feature 1: Public non-secret Email & Web Push Configuration Status
+ * Lets the UI show honest "not configured" messages instead of pretending features work.
  */
-router.post('/send-whatsapp-otp', async (req, res) => {
-  try {
-    const { phone } = req.body || {};
-    if (!phone || typeof phone !== 'string') {
-      return res.status(400).json({ success: false, error: 'Phone number is required' });
-    }
-
-    const cleanPhone = phone.replace(/\D/g, '');
-    if (cleanPhone.length < 7 || cleanPhone.length > 15) {
-      return res.status(400).json({ success: false, error: 'رقم الهاتف غير صالح' });
-    }
-    const e164 = cleanPhone.startsWith('971') ? `+${cleanPhone}` : `+971${cleanPhone.replace(/^0+/, '')}`;
-
-    const now = Date.now();
-    const rateEntry = otpSendByPhone.get(e164);
-    if (rateEntry) {
-      if (now - rateEntry.lastSentAt < OTP_RESEND_COOLDOWN_MS) {
-        const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - rateEntry.lastSentAt)) / 1000);
-        return res.status(429).json({
-          success: false,
-          error: `يرجى الانتظار ${waitSec} ثانية قبل طلب رمز جديد.`,
-        });
-      }
-      if (now - rateEntry.windowStart < 60 * 60 * 1000) {
-        if (rateEntry.hourlyCount >= MAX_OTP_SEND_PER_HOUR) {
-          return res.status(429).json({
-            success: false,
-            error: 'تم تجاوز الحد الأقصى لطلبات رمز التحقق خلال الساعة. يرجى المحاولة لاحقاً.',
-          });
-        }
-        rateEntry.hourlyCount += 1;
-        rateEntry.lastSentAt = now;
-      } else {
-        otpSendByPhone.set(e164, { lastSentAt: now, hourlyCount: 1, windowStart: now });
-      }
-    } else {
-      otpSendByPhone.set(e164, { lastSentAt: now, hourlyCount: 1, windowStart: now });
-    }
-
-    // Generate cryptographically random 6-digit code
-    const code = String(crypto.randomInt(100000, 1000000));
-    const expiresAt = now + 10 * 60 * 1000; // 10 minutes
-
-    whatsappOtpStore.set(e164, { code, expiresAt, failedAttempts: 0 });
-
-    const whatsappToken = (process.env.META_WHATSAPP_TOKEN || process.env.WHATSAPP_API_TOKEN || '').trim();
-    const whatsappPhoneId = (process.env.META_WHATSAPP_PHONE_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim();
-
-    let sentViaMetaCloud = false;
-
-    if (whatsappToken && whatsappPhoneId) {
-      try {
-        const metaRes = await fetch(`https://graph.facebook.com/v19.0/${whatsappPhoneId}/messages`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${whatsappToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: e164.replace('+', ''),
-            type: 'text',
-            text: {
-              preview_url: false,
-              body: `رمز التحقق الخاص بك لتسجيل الدخول في منصة فلاستر (Flaster) هو: ${code}\n\nصالح لمدة 10 دقائق. أهلاً بك في منصة حفظ النعمة في الإمارات! 🇦🇪`,
-            },
-          }),
-        });
-
-        if (metaRes.ok) {
-          sentViaMetaCloud = true;
-        } else {
-          const metaData = await metaRes.json().catch(() => ({}));
-          console.warn(`[WhatsApp OTP] Meta Cloud API status ${metaRes.status}:`, JSON.stringify(metaData));
-        }
-      } catch (metaErr) {
-        console.error('[WhatsApp OTP] Meta Cloud API request failed:', metaErr);
-      }
-    }
-
-    const messageText = `مرحباً فلاستر Flaster، رمز التحقق لتسجيل دخولي هو: ${code}`;
-    const directWhatsAppUrl = `https://wa.me/971504116994?text=${encodeURIComponent(messageText)}`;
-    const isProd = process.env.NODE_ENV === 'production';
-
-    return res.status(200).json({
-      success: true,
-      phone: e164,
-      // Only expose preview OTP code in non-production when Meta Cloud API is unconfigured
-      ...(!sentViaMetaCloud && !isProd ? { code } : {}),
-      sentViaMetaCloud,
-      directWhatsAppUrl,
-      messageAr: sentViaMetaCloud
-        ? 'تم إرسال رمز التحقق الرسمي عبر واتساب بنجاح.'
-        : 'تم تجهيز رمز التحقق للمعاينة.',
-    });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Internal server error';
-    return res.status(500).json({ success: false, error: msg });
-  }
+router.get('/verification-config-status', (_req, res) => {
+  const emailStatus = getEmailServiceStatus();
+  const pushStatus = getWebPushConfigStatus();
+  return res.status(200).json({
+    success: true,
+    config: {
+      emailConfigured: emailStatus.configured,
+      emailProvider: emailStatus.provider,
+      domainVerified: emailStatus.domainVerified,
+      isTestSenderOnly: emailStatus.isTestSenderOnly,
+      emailNotice: emailStatus.reason,
+      webPushConfigured: pushStatus.configured,
+    },
+  });
 });
 
 /**
- * Endpoint: Verify WhatsApp OTP with timingSafeEqual and brute-force attempt limit
+ * Feature 1: Start Customer Identity Verification via Email (6-digit code + single-use magic link)
+ * - Requires customer phone number (stored as NOT VERIFIED) and email address.
+ * - Expiry: 10 minutes, single use, rate limit: max 5 attempts per email per hour.
+ * - Never exposes the code or magic link token in the API response.
  */
-router.post('/verify-whatsapp-otp', async (req, res) => {
-  try {
-    const { phone, code } = req.body || {};
-    if (!phone || !code || typeof phone !== 'string' || typeof code !== 'string') {
-      return res.status(400).json({ success: false, error: 'Phone and code are required' });
-    }
-
-    const cleanPhone = phone.replace(/\D/g, '');
-    const e164 = cleanPhone.startsWith('971') ? `+${cleanPhone}` : `+971${cleanPhone.replace(/^0+/, '')}`;
-
-    const record = whatsappOtpStore.get(e164);
-    if (!record) {
-      return res.status(400).json({
-        success: false,
-        error: 'لم يتم العثور على طلب تحقق لهذا الرقم أو انتهت صلاحيته. يرجى طلب رمز جديد.',
-      });
-    }
-
-    if (Date.now() > record.expiresAt) {
-      whatsappOtpStore.delete(e164);
-      return res.status(400).json({
-        success: false,
-        error: 'انتهت صلاحية رمز التحقق (أكثر من 10 دقائق). يرجى طلب رمز جديد.',
-      });
-    }
-
-    if (!timingSafeStringEqual(record.code, code.trim())) {
-      record.failedAttempts += 1;
-      if (record.failedAttempts >= MAX_OTP_VERIFY_ATTEMPTS) {
-        whatsappOtpStore.delete(e164);
-        return res.status(429).json({
-          success: false,
-          error: 'تم تجاوز الحد الأقصى لمحاولات التحقق من الرمز. يرجى طلب رمز جديد.',
-        });
-      }
-      whatsappOtpStore.set(e164, record);
-      return res.status(400).json({
-        success: false,
-        attemptsRemaining: MAX_OTP_VERIFY_ATTEMPTS - record.failedAttempts,
-        error: 'رمز التحقق غير صحيح، يرجى التأكد من الرمز وإعادة المحاولة.',
-      });
-    }
-
-    // Code is verified: consume it immediately (single-use)
-    whatsappOtpStore.delete(e164);
-
-    return res.status(200).json({
-      success: true,
-      verifiedPhone: e164,
-      message: 'تم توثيق رقم الهاتف عبر واتساب بنجاح.',
-    });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : 'Internal server error';
-    return res.status(500).json({ success: false, error: msg });
+router.post('/email-verify/start', async (req, res) => {
+  const { email, phone } = req.body || {};
+  if (!email || typeof email !== 'string') {
+    return res.status(400).json({ success: false, error: 'Email is required' });
   }
+  if (!phone || typeof phone !== 'string') {
+    return res.status(400).json({ success: false, error: 'Phone number is required' });
+  }
+  const requestOrigin =
+    typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const result = await startEmailVerification({
+    email,
+    phone,
+    requestOrigin,
+  });
+  return res.status(result.statusCode).json(result);
+});
+
+/**
+ * Feature 1: Confirm Email Verification via 6-digit code OR single-use magic link token
+ */
+router.post('/email-verify/confirm', async (req, res) => {
+  const { email, code, token } = req.body || {};
+  if (!email || typeof email !== 'string') {
+    return res.status(400).json({ success: false, error: 'Email is required' });
+  }
+  const result = await confirmEmailVerification({
+    email,
+    code: typeof code === 'string' ? code : undefined,
+    token: typeof token === 'string' ? token : undefined,
+  });
+  return res.status(result.statusCode).json(result);
 });
 
 /**
@@ -538,3 +447,4 @@ router.get('/ops-status', requireAdminAuth, (_req, res) => {
 });
 
 export default router;
+

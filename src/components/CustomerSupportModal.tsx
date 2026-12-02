@@ -107,7 +107,7 @@ export const CustomerSupportModal: React.FC<CustomerSupportModalProps> = ({
 
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-5 text-xs flex-1">
-          {/* Quick Contact Buttons & Social Links */}
+          {/* Quick Contact Buttons: WhatsApp and Phone Only */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* WhatsApp Direct */}
             <a
@@ -146,133 +146,7 @@ export const CustomerSupportModal: React.FC<CustomerSupportModalProps> = ({
                 </span>
               </div>
             </a>
-
-            {/* Official Website */}
-            <a
-              href="https://flaster.ae"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-4 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100/90 text-blue-950 flex items-center gap-3 shadow-sm transition-all group"
-            >
-              <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow">
-                <Globe className="w-5 h-5" />
-              </div>
-              <div className="text-start">
-                <strong className="block text-xs font-bold text-blue-950 group-hover:underline">
-                  {isArabic ? 'الموقع الرسمي للشركة' : 'Official Website'}
-                </strong>
-                <span className="text-[11px] text-blue-800 font-metric block" dir="ltr">
-                  flaster.ae
-                </span>
-              </div>
-            </a>
-
-            {/* Instagram / Social Media */}
-            <a
-              href="https://instagram.com/flaster.ae"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-4 rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100/90 text-rose-950 flex items-center gap-3 shadow-sm transition-all group"
-            >
-              <div className="w-10 h-10 rounded-lg bg-gradient-to-tr from-amber-500 via-rose-500 to-purple-600 text-white flex items-center justify-center shrink-0 shadow">
-                <Instagram className="w-5 h-5" />
-              </div>
-              <div className="text-start">
-                <strong className="block text-xs font-bold text-rose-950 group-hover:underline">
-                  {isArabic ? 'صفحة إنستغرام السوشيال' : 'Instagram Social'}
-                </strong>
-                <span className="text-[11px] text-rose-800 font-metric block" dir="ltr">
-                  @flaster.ae
-                </span>
-              </div>
-            </a>
           </div>
-
-          {/* Working hours badge */}
-          <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-[11px] text-[#475569]">
-            <span className="flex items-center gap-1.5 font-semibold">
-              <Clock className="w-3.5 h-3.5 text-amber-600" />
-              {isArabic ? 'ساعات العمل الرسمية للدعم:' : 'Support Working Hours:'}
-            </span>
-            <span className="font-bold text-[#0F172A]">
-              {isArabic
-                ? 'يومياً 10:00 ص – 11:30 م (بتوقيت الإمارات)'
-                : 'Daily 10:00 AM – 11:30 PM GST'}
-            </span>
-          </div>
-
-          {/* In-App Direct Message Form */}
-          <form onSubmit={handleSendInApp} className="space-y-3 pt-2 border-t border-slate-100">
-            <span className="font-headline font-bold text-xs text-[#0F172A] block">
-              {isArabic
-                ? 'أو أرسل رسالة مباشرة لفريق الدعم:'
-                : 'Or Send In-App Support Message:'}
-            </span>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
-                {isArabic ? 'موضوع الاستفسار:' : 'Subject:'}
-              </label>
-              <select
-                value={ticketSubject}
-                onChange={(e) => setTicketSubject(e.target.value)}
-                className="w-full h-10 px-3 bg-[#FAF8F5] border border-[#CBD5E1] rounded-xl text-xs text-[#0F172A] focus:outline-none"
-              >
-                <option value="استفسار حول طلب">
-                  {isArabic ? 'استفسار حول طلب حالي أو سابق' : 'Order inquiry'}
-                </option>
-                <option value="مشكلة في الاستلام">
-                  {isArabic ? 'مشكلة في كود الاستلام أو المحل' : 'Pickup code issue'}
-                </option>
-                <option value="استفسار عن رصيد نقاط الولاء">
-                  {isArabic ? 'استفسار عن رصيد نقاط المكافآت' : 'Loyalty points inquiry'}
-                </option>
-                <option value="تسجيل متجر جديد">
-                  {isArabic ? 'انضمام مطعم أو متجر جديد للمنصة' : 'Partner merchant registration'}
-                </option>
-                <option value="اقتراح أو ملاحظة">
-                  {isArabic ? 'اقتراح أو ملاحظة' : 'Feedback / Suggestion'}
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
-                {isArabic ? 'نص الرسالة أو الاستفسار:' : 'Message details:'}
-              </label>
-              <textarea
-                rows={3}
-                required
-                value={message}
-                onChange={(e) => setMessage(e.target.value)}
-                placeholder={
-                  isArabic
-                    ? 'اكتب تفاصيل استفسارك أو رقم الطلب هنا وسنرد عليك فوراً...'
-                    : 'Write your details or order number here...'
-                }
-                className="w-full p-3 bg-[#FAF8F5] border border-[#CBD5E1] rounded-xl text-xs text-[#0F172A] focus:outline-none resize-none"
-              />
-            </div>
-
-            {submittedSuccess ? (
-              <div className="p-3 bg-emerald-100 text-emerald-900 rounded-xl font-bold text-center flex items-center justify-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                <span>
-                  {isArabic
-                    ? '✓ تم إرسال رسالتك لفريق الدعم وسيتواصلون معك فوراً!'
-                    : '✓ Message sent! We will reach out shortly.'}
-                </span>
-              </div>
-            ) : (
-              <button
-                type="submit"
-                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#DC2626] to-[#B91C1C] text-white font-headline font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-red-500/20 active:scale-95"
-              >
-                <Send className="w-3.5 h-3.5 rtl:rotate-180" />
-                <span>{isArabic ? 'إرسال الرسالة لخدمة العملاء' : 'Submit Message'}</span>
-              </button>
-            )}
-          </form>
         </div>
       </div>
     </div>

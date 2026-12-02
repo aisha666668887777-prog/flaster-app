@@ -1,3 +1,6 @@
+import { getEmailServiceStatus } from './emailService.ts';
+import { getWebPushConfigStatus } from './pushNotificationService.ts';
+
 export type OpsLogLevel = 'info' | 'warn' | 'error';
 export type OpsLogCategory = 'auth' | 'rate_limit' | 'order' | 'payment' | 'email' | 'system';
 
@@ -25,7 +28,6 @@ const counters = {
 
 function sanitizePath(rawPath?: string): string | undefined {
   if (!rawPath) return undefined;
-  // Strip query string so tokens/codes in query params are never logged
   return rawPath.split('?')[0].slice(0, 140);
 }
 
@@ -71,19 +73,17 @@ export function getHealthSnapshot() {
 }
 
 export function getOpsDashboardData() {
+  const emailStatus = getEmailServiceStatus();
+  const webPushConfig = getWebPushConfigStatus();
   return {
     uptimeSec: Math.floor((Date.now() - serverStartedAt) / 1000),
     counters: { ...counters },
     logs: opsLogs.slice(0, 60),
     services: {
-      emailConfigured: Boolean(
-        (process.env.RESEND_API_KEY || '').trim() && (process.env.EMAIL_FROM || '').trim()
-      ),
-      adminAlertEmailConfigured: Boolean((process.env.ADMIN_ALERT_EMAIL || '').trim()),
-      whatsappConfigured: Boolean(
-        (process.env.META_WHATSAPP_TOKEN || process.env.WHATSAPP_API_TOKEN || '').trim() &&
-          (process.env.META_WHATSAPP_PHONE_ID || process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim()
-      ),
+      emailConfigured: emailStatus.configured,
+      emailProvider: emailStatus.provider,
+      adminAlertEmailConfigured: emailStatus.hasAdminAlertEmail,
+      webPushConfigured: webPushConfig.configured,
       portalSecretConfigured: Boolean((process.env.PORTAL_SESSION_SECRET || '').trim()),
       pickupPepperConfigured: Boolean((process.env.PICKUP_SECRET_PEPPER || '').trim()),
       appUrlConfigured: Boolean((process.env.APP_URL || '').trim()),

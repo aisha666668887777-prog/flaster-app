@@ -23,9 +23,10 @@ import {
 } from './adminAuth.ts';
 import { awardPurchaseReward, refundRedeemedPoints } from './loyaltyService.ts';
 import { MIN_MERCHANT_ITEM_PRICE_FILS } from '../config/platformConfig.ts';
-import { sendOrderConfirmationEmail } from './emailService.ts';
+import { getEmailServiceStatus, sendOrderConfirmationEmail } from './emailService.ts';
 import { getMerchantContactForAlert } from './financeService.ts';
-import { sendMerchantOrderWhatsAppAlert } from './whatsappService.ts';
+import { sendRestaurantNewOrderNotification } from './pushNotificationService.ts';
+import { isCustomerEmailVerifiedForOrder } from './emailVerificationService.ts';
 import { recordOpsLog } from './opsService.ts';
 
 const router = express.Router();
@@ -138,6 +139,19 @@ router.get('/', async (req, res) => {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return res.status(500).json({ success: false, error: errorMsg, orders: [] });
   }
+});
+
+/**
+ * 0a-public. GET /api/orders/public-catalog
+ * Public read-only listing of active items registered on the server catalog
+ * so items published by merchants via per-store login appear immediately on the Home Screen.
+ */
+router.get('/public-catalog', (_req, res) => {
+  const items = getMerchantCatalogItems().filter((it) => (it.stockRemaining ?? 0) > 0);
+  return res.status(200).json({
+    success: true,
+    items,
+  });
 });
 
 /**
@@ -257,6 +271,8 @@ router.post('/create', async (req, res) => {
       customerId,
       customerName,
       customerPhone,
+      deliveryAddress,
+      fulfillmentType,
       merchantId,
       items,
       paymentMethod,
@@ -265,6 +281,8 @@ router.post('/create', async (req, res) => {
       paymentGateway,
       idempotencyKey,
       pointsToRedeem,
+      verificationProof,
+      customerEmail,
     } = req.body || {};
 
     if (!customerId || !merchantId || !items || !Array.isArray(items) || items.length === 0) {
@@ -275,6 +293,31 @@ router.post('/create', async (req, res) => {
     }
 
     const caller = await resolveCallerIdentity(req);
+    const isAdminOrStaff =
+      caller.role === 'super_admin' ||
+      caller.role === 'ops_admin' ||
+      caller.role === 'founder_admin';
+
+    // Feature 1 Gate: Block placing orders/bookings until customer email is verified and phone is provided
+    const verificationCheck = isCustomerEmailVerifiedForOrder({
+      customerPhone: typeof customerPhone === 'string' ? customerPhone : undefined,
+      customerEmail:
+        caller.email || (typeof customerEmail === 'string' ? customerEmail.trim() : undefined),
+      verificationProof: typeof verificationProof === 'string' ? verificationProof : undefined,
+      firebaseAuthenticatedWithVerifiedEmail: Boolean(caller.authenticated && caller.email),
+      isAdminOrStaff,
+    });
+
+    if (!verificationCheck.verified) {
+      return res.status(403).json({
+        success: false,
+        verificationRequired: true,
+        error:
+          verificationCheck.reason ||
+          'يجب توثيق بريدك الإلكتروني وإدخال رقم هاتفك قبل إتمام الطلب. Email verification and a phone number are required before placing an order.',
+      });
+    }
+
     // If Firebase-authenticated customer, bind customerId to verified UID unless staff
     const resolvedCustomerId =
       caller.authenticated && caller.role === 'customer' && caller.uid && !String(customerId).startsWith('+')
@@ -291,18 +334,24 @@ router.post('/create', async (req, res) => {
       quantity: Number(it?.quantity || 0),
     }));
 
+    const resolvedFulfillmentType = fulfillmentType === 'delivery' ? 'delivery' : 'pickup';
+    const resolvedDeliveryAddress =
+      resolvedFulfillmentType === 'delivery' && typeof deliveryAddress === 'string'
+        ? deliveryAddress.trim().slice(0, 300)
+        : '';
+
     const orderResult = await createOrderAtomic({
       customerId: resolvedCustomerId,
       customerName,
       customerPhone,
-      deliveryAddress: '',
+      deliveryAddress: resolvedDeliveryAddress,
       merchantId,
       items: sanitizedItems,
-      fulfillmentType: 'pickup',
+      fulfillmentType: resolvedFulfillmentType,
       paymentMethod:
-        paymentMethod === 'pickup_cash' || paymentMethod === 'credit_card'
+        paymentMethod === 'apple_pay' || paymentMethod === 'credit_card'
           ? paymentMethod
-          : 'apple_pay',
+          : 'pickup_cash',
       paymentStatus,
       paymentTransactionId,
       paymentGateway,
@@ -327,6 +376,8 @@ router.post('/create', async (req, res) => {
       caller.email ||
       (typeof req.body?.customerEmail === 'string' ? req.body.customerEmail.trim() : undefined);
 
+    const emailStatus = getEmailServiceStatus();
+
     if (recipientEmail && orderResult.order) {
       void sendOrderConfirmationEmail({
         toEmail: recipientEmail,
@@ -339,45 +390,44 @@ router.post('/create', async (req, res) => {
         totalAed: orderResult.order.totalAed,
         pickupCode: orderResult.order.pickupCode || '',
         paymentMethod: orderResult.order.paymentMethod || 'apple_pay',
+      }).catch(() => {
+        // Never crash or lose an order if email delivery is unavailable or unverified
       });
     }
 
-    // Automatic WhatsApp order alert to the partner store's registered WhatsApp number
+    // Feature 2: Automatic Web Push (PWA) notification to restaurant devices + Email fallback (async, non-blocking)
     if (orderResult.order) {
       const createdOrder = orderResult.order;
       void (async () => {
-        const contact = await getMerchantContactForAlert(String(merchantId));
-        if (!contact?.phone) return;
-        const itemTitleAr =
-          createdOrder.item?.title?.ar ||
-          createdOrder.item?.title?.en ||
-          'منتج من المتجر';
-        const pickupWindow =
-          createdOrder.pickupStart && createdOrder.pickupEnd
-            ? `${createdOrder.pickupStart} - ${createdOrder.pickupEnd}`
-            : undefined;
-        await sendMerchantOrderWhatsAppAlert({
-          merchantPhone: contact.phone,
-          merchantNameAr:
-            contact.nameAr ||
+        try {
+          const contact = await getMerchantContactForAlert(String(merchantId));
+          const merchantName =
+            contact?.nameAr ||
             createdOrder.item?.merchant?.nameAr ||
             createdOrder.item?.merchant?.name ||
-            String(merchantId),
-          orderId: createdOrder.id,
-          orderCode: createdOrder.code || createdOrder.id,
-          pickupCode: createdOrder.pickupCode,
-          itemTitleAr,
-          quantity: createdOrder.quantity || 1,
-          totalAed: createdOrder.totalAed || 0,
-          paymentMethod: createdOrder.paymentMethod || 'apple_pay',
-          customerName: createdOrder.customerName || customerName,
-          customerPhone: createdOrder.customerPhone || customerPhone,
-          pickupWindow,
-        });
+            String(merchantId);
+
+          await sendRestaurantNewOrderNotification({
+            merchantId: String(merchantId),
+            merchantName,
+            notificationEmail: contact?.notificationEmail,
+            orderId: createdOrder.id,
+            orderCode: createdOrder.code || createdOrder.id,
+            customerName: createdOrder.customerName || customerName,
+          });
+        } catch {
+          // Never crash or block a confirmed order if push/email fails
+        }
       })();
     }
 
-    return res.status(201).json(orderResult);
+    return res.status(201).json({
+      ...orderResult,
+      emailDeliveryConfigured: emailStatus.configured,
+      emailDeliveryNotice: !emailStatus.configured
+        ? 'Email delivery is not configured yet'
+        : undefined,
+    });
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     return res.status(500).json({ success: false, error: errorMsg });

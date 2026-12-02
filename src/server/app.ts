@@ -10,7 +10,7 @@ import paymentRoutes from './paymentRoutes.ts';
 import loyaltyRoutes from './loyaltyRoutes.ts';
 import regionRoutes from './regionRoutes.ts';
 import categoryRoutes from './categoryRoutes.ts';
-import whatsappBotRoutes from './whatsappBotRoutes.ts';
+import pushRoutes from './pushRoutes.ts';
 import { getPilotReadinessReport, PILOT_STORES_RAK } from './pilotConfig.ts';
 import {
   globalApiRateLimiter,
@@ -136,12 +136,12 @@ export function createServer() {
   app.use('/api', globalApiRateLimiter);
   app.use('/api/auth/merchant-login', authSensitiveRateLimiter);
   app.use('/api/auth/verify-portal-pin', authSensitiveRateLimiter);
-  app.use('/api/auth/whatsapp-otp', authSensitiveRateLimiter);
+  app.use('/api/auth/email-verify', authSensitiveRateLimiter);
   app.use('/api/orders/create', transactionRateLimiter);
   app.use('/api/payments/create-intent', transactionRateLimiter);
 
-  // Mount WhatsApp Webhook & Auto-Reply Bot routes
-  app.use('/api/webhook', whatsappBotRoutes);
+  // Mount Web Push (PWA) Notification routes for Restaurants
+  app.use('/api/push', pushRoutes);
 
   // Mount Auth verification and security routes
   app.use('/api/auth', authRoutes);

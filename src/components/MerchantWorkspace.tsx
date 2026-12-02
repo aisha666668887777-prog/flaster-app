@@ -42,7 +42,13 @@ import {
   Crown,
   Megaphone,
   Package,
-  Check
+  Check,
+  Truck,
+  Mail,
+  Smartphone,
+  RefreshCw,
+  Send,
+  AlertTriangle
 } from 'lucide-react';
 import {
   MerchantListing,
@@ -58,8 +64,23 @@ import {
 } from '../types';
 import { translations } from '../translations';
 import { verifyPickupOnBackend } from '../firebase/orders';
-import { isSurplusItemExpired, updateMerchantOpenStatusInFirestore } from '../firebase/db';
+import {
+  isSurplusItemExpired,
+  updateMerchantOpenStatusInFirestore,
+  updateMerchantDeliveryStatusInFirestore,
+  updateMerchantNotificationEmailInFirestore,
+  updateMerchantPushStatusInFirestore,
+} from '../firebase/db';
 import { getAuthHeaders } from '../firebase/authHeaders';
+import {
+  isWebPushSupported,
+  isIosSafariNotStandalone,
+  detectDeviceLabel,
+  getCurrentDevicePushSubscription,
+  subscribeCurrentDeviceToPush,
+  unsubscribeCurrentDeviceFromPush,
+} from '../pwa/pushClient';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   CUSTOMER_SERVICE_FEE_AED,
   CUSTOMER_SERVICE_FEE_FILS,
@@ -83,8 +104,18 @@ interface MerchantWorkspaceProps {
   authenticatedMerchant?: MerchantAccountPublicInfo | null;
   merchantPartners?: MerchantPartner[];
   isMasterFounder?: boolean;
+  initialTab?: 'inventory' | 'live_orders' | 'subscriptions' | 'settlements';
   onSelectMerchant?: (partner: MerchantPartner) => void;
   onToggleMerchantOpen?: (merchantId: string, isOpen: boolean) => void;
+  onToggleMerchantDelivery?: (merchantId: string, offersDelivery: boolean) => void;
+  onUpdateMerchantNotificationSettings?: (
+    merchantId: string,
+    updates: {
+      notificationEmail?: string;
+      pushEnabled?: boolean;
+      pushSubscriptionCount?: number;
+    }
+  ) => void;
   onSubscriptionUpdated?: (updatedMerchant: MerchantPartner) => void;
   onUpdateStock: (id: string, delta: number) => void;
   onToggleStatus: (id: string) => void;
@@ -107,8 +138,11 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   authenticatedMerchant = null,
   merchantPartners = [],
   isMasterFounder = false,
+  initialTab = 'inventory',
   onSelectMerchant,
   onToggleMerchantOpen,
+  onToggleMerchantDelivery,
+  onUpdateMerchantNotificationSettings,
   onSubscriptionUpdated,
   onUpdateStock,
   onToggleStatus,
@@ -142,6 +176,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     activePartnerRecord?.neighborhood ||
     (isArabic ? 'رأس الخيمة' : 'Ras Al Khaimah');
   const isStoreOpen = activePartnerRecord ? activePartnerRecord.isOpen !== false : true;
+  const isStoreDeliveryEnabled = Boolean(activePartnerRecord?.offersDelivery);
 
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [editingListingId, setEditingListingId] = useState<string | null>(null);
@@ -150,7 +185,31 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   const [verifiedSuccess, setVerifiedSuccess] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<'inventory' | 'live_orders' | 'subscriptions' | 'settlements'>('inventory');
+  const [workspaceTab, setWorkspaceTab] = useState<'inventory' | 'live_orders' | 'subscriptions' | 'settlements'>(initialTab);
+  const [pushStatus, setPushStatus] = useState<{
+    configured: boolean;
+    enabled: boolean;
+    subscriptionCount: number;
+    emailFallbackConfigured: boolean;
+    emailProvider: string;
+    loaded: boolean;
+  }>({
+    configured: false,
+    enabled: Boolean(activePartnerRecord?.pushEnabled),
+    subscriptionCount: activePartnerRecord?.pushSubscriptionCount || 0,
+    emailFallbackConfigured: false,
+    emailProvider: 'none',
+    loaded: false,
+  });
+  const [thisDeviceSubscribed, setThisDeviceSubscribed] = useState(false);
+  const [pushLoading, setPushLoading] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+  const [pushFeedback, setPushFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fallbackEmailInput, setFallbackEmailInput] = useState<string>(
+    activePartnerRecord?.notificationEmail || ''
+  );
+  const [fallbackEmailSaving, setFallbackEmailSaving] = useState(false);
+  const [fallbackEmailFeedback, setFallbackEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [showSubscriptionBanner, setShowSubscriptionBanner] = useState(true);
   const [subCheckoutLoadingTier, setSubCheckoutLoadingTier] = useState<SubscriptionTierId | null>(null);
   const [subAutoRenew, setSubAutoRenew] = useState<boolean>(activePartnerRecord?.autoRenew ?? true);
@@ -167,11 +226,306 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   const [kitchenChimeEnabled, setKitchenChimeEnabled] = useState(true);
   const [chimeTestFeedback, setChimeTestFeedback] = useState<string | null>(null);
   const [isTogglingOpen, setIsTogglingOpen] = useState(false);
+  const [isTogglingDelivery, setIsTogglingDelivery] = useState(false);
   const [showExpiredListings, setShowExpiredListings] = useState(false);
   const [priceValidationError, setPriceValidationError] = useState<string | null>(null);
   const [imageValidationError, setImageValidationError] = useState<string | null>(null);
   const [bankName, setBankName] = useState('بنك أبوظبي الأول (FAB) / Wio Bank');
   const [wioIban, setWioIban] = useState(activePartnerRecord?.iban || '');
+
+  useEffect(() => {
+    setWorkspaceTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    setFallbackEmailInput(activePartnerRecord?.notificationEmail || '');
+  }, [activePartnerRecord?.id, activePartnerRecord?.notificationEmail]);
+
+  // Load real Web Push + Email Fallback status from server and inspect current device subscription
+  const refreshPushNotificationStatus = async (merchantId: string) => {
+    if (!merchantId) return;
+    try {
+      const headers = await getAuthHeaders();
+      const [statusRes, localSub] = await Promise.all([
+        fetch(`/api/push/status/${encodeURIComponent(merchantId)}`, { headers }),
+        getCurrentDevicePushSubscription(),
+      ]);
+      const data = await statusRes.json();
+      if (statusRes.ok && data?.success) {
+        setPushStatus({
+          configured: Boolean(data.configured),
+          enabled: Boolean(data.enabled),
+          subscriptionCount: Number(data.subscriptionCount || 0),
+          emailFallbackConfigured: Boolean(data.emailFallbackConfigured),
+          emailProvider: data.emailProvider || 'none',
+          loaded: true,
+        });
+        if (typeof data.notificationEmail === 'string' && data.notificationEmail) {
+          setFallbackEmailInput((prev) => prev || data.notificationEmail);
+        }
+        const serverEndpoints: string[] = Array.isArray(data.subscriptions)
+          ? data.subscriptions.map((s: { endpoint?: string }) => s.endpoint || '')
+          : [];
+        setThisDeviceSubscribed(Boolean(localSub && serverEndpoints.includes(localSub.endpoint)));
+      } else {
+        setThisDeviceSubscribed(Boolean(localSub));
+      }
+    } catch {
+      const localSub = await getCurrentDevicePushSubscription();
+      setThisDeviceSubscribed(Boolean(localSub));
+    }
+  };
+
+  useEffect(() => {
+    if (!activeStoreId) return;
+    void refreshPushNotificationStatus(activeStoreId);
+  }, [activeStoreId]);
+
+  // Listen to real-time Service Worker Web Push messages while dashboard tab is open
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'FLASTER_NEW_ORDER_PUSH') {
+        if (kitchenChimeEnabled) {
+          try {
+            playKitchenBell();
+          } catch {
+            // ignore Web Audio autoplay restriction
+          }
+        }
+        try {
+          navigator.vibrate?.([300, 120, 300, 120, 450]);
+        } catch {
+          // ignore unsupported vibrate API
+        }
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [kitchenChimeEnabled]);
+
+  const handleEnableOrderNotifications = async () => {
+    if (!activeStoreId) return;
+    setPushLoading(true);
+    setPushFeedback(null);
+
+    try {
+      if (isIosSafariNotStandalone()) {
+        setPushFeedback({
+          ok: false,
+          text: isArabic
+            ? 'على جهاز iPhone/iPad، يرجى أولاً تثبيت التطبيق على الشاشة الرئيسية (Add to Home Screen) ثم فتحه لتفعيل إشعارات الدفع.'
+            : 'On iPhone/iPad, tap Share → Add to Home Screen first, then open the installed app to enable Web Push notifications.',
+        });
+        return;
+      }
+
+      if (!isWebPushSupported()) {
+        setPushFeedback({
+          ok: false,
+          text: isArabic
+            ? 'متصفحك الحالي لا يدعم إشعارات Web Push. يرجى استخدام Chrome أو Edge أو Safari المثبت، أو حفظ بريد الإشعارات الاحتياطي أدناه.'
+            : 'Your current browser does not support Web Push. Use Chrome/Edge/Safari PWA, or set your fallback email below.',
+        });
+        return;
+      }
+
+      const keyRes = await fetch('/api/push/vapid-public-key');
+      const keyData = await keyRes.json();
+      if (!keyRes.ok || !keyData?.configured || !keyData?.publicKey) {
+        setPushStatus((prev) => ({ ...prev, configured: false, loaded: true }));
+        setPushFeedback({
+          ok: false,
+          text: isArabic
+            ? 'مفاتيح Web Push (VAPID) غير مضبوطة بعد على الخادم. يرجى إضافة VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY أولاً.'
+            : 'Web Push is not configured on the server yet. Add VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY environment variables first.',
+        });
+        return;
+      }
+
+      const { subscription, deviceLabel } = await subscribeCurrentDeviceToPush(keyData.publicKey);
+
+      const headers = await getAuthHeaders();
+      const saveRes = await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          merchantId: activeStoreId,
+          subscription,
+          deviceLabel: deviceLabel || detectDeviceLabel(),
+        }),
+      });
+      const saveData = await saveRes.json();
+
+      if (!saveRes.ok || !saveData?.success) {
+        setPushFeedback({
+          ok: false,
+          text: saveData?.error || (isArabic ? 'تعذر حفظ اشتراك الإشعارات.' : 'Failed to save push subscription.'),
+        });
+        return;
+      }
+
+      const nextCount = Number(saveData.subscriptionCount || 1);
+      setThisDeviceSubscribed(true);
+      setPushStatus((prev) => ({
+        ...prev,
+        configured: true,
+        enabled: true,
+        subscriptionCount: nextCount,
+        loaded: true,
+      }));
+      onUpdateMerchantNotificationSettings?.(activeStoreId, {
+        pushEnabled: true,
+        pushSubscriptionCount: nextCount,
+      });
+      void updateMerchantPushStatusInFirestore(activeStoreId, true, nextCount);
+
+      setPushFeedback({
+        ok: true,
+        text: isArabic
+          ? `تم تفعيل إشعارات الطلبات الفورية على هذا الجهاز ✓ (${nextCount} جهاز مسجّل)`
+          : `Order notifications enabled on this device ✓ (${nextCount} subscribed device${nextCount === 1 ? '' : 's'})`,
+      });
+    } catch (err: unknown) {
+      setPushFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : isArabic ? 'تعذر الاتصال بالخادم.' : 'Network error.',
+      });
+    } finally {
+      setPushLoading(false);
+    }
+  };
+
+  const handleDisableOrderNotifications = async () => {
+    if (!activeStoreId) return;
+    setPushLoading(true);
+    setPushFeedback(null);
+    try {
+      const endpoint = await unsubscribeCurrentDeviceFromPush();
+      if (endpoint) {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/push/unsubscribe', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ merchantId: activeStoreId, endpoint }),
+        });
+        const data = await res.json();
+        const nextCount = Number(data?.subscriptionCount ?? 0);
+        const stillEnabled = nextCount > 0;
+        setThisDeviceSubscribed(false);
+        setPushStatus((prev) => ({
+          ...prev,
+          enabled: stillEnabled,
+          subscriptionCount: nextCount,
+        }));
+        onUpdateMerchantNotificationSettings?.(activeStoreId, {
+          pushEnabled: stillEnabled,
+          pushSubscriptionCount: nextCount,
+        });
+        void updateMerchantPushStatusInFirestore(activeStoreId, stillEnabled, nextCount);
+      } else {
+        setThisDeviceSubscribed(false);
+      }
+      setPushFeedback({
+        ok: true,
+        text: isArabic
+          ? 'تم إيقاف إشعارات الطلبات على هذا الجهاز.'
+          : 'Order notifications disabled on this device.',
+      });
+    } catch {
+      setPushFeedback({
+        ok: false,
+        text: isArabic ? 'تعذر إيقاف الاشتراك.' : 'Failed to disable notifications on this device.',
+      });
+    } finally {
+      setPushLoading(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    if (!activeStoreId) return;
+    setPushTesting(true);
+    setPushFeedback(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/push/test', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ merchantId: activeStoreId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        setPushFeedback({
+          ok: false,
+          text:
+            data?.error ||
+            (isArabic ? 'تعذر إرسال إشعار تجريبي.' : 'Could not send test push notification.'),
+        });
+        return;
+      }
+      setPushFeedback({
+        ok: true,
+        text: isArabic
+          ? `تم إرسال إشعار تجريبي بصوت واهتزاز إلى ${data.sentCount} جهاز ✓`
+          : `Test push notification sent to ${data.sentCount} subscribed device(s) ✓`,
+      });
+    } catch {
+      setPushFeedback({
+        ok: false,
+        text: isArabic ? 'تعذر الاتصال بالخادم.' : 'Network error while sending test push.',
+      });
+    } finally {
+      setPushTesting(false);
+    }
+  };
+
+  const handleSaveFallbackEmail = async () => {
+    if (!activeStoreId) return;
+    setFallbackEmailSaving(true);
+    setFallbackEmailFeedback(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/push/email-settings', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          merchantId: activeStoreId,
+          notificationEmail: fallbackEmailInput.trim().toLowerCase(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        setFallbackEmailFeedback({
+          ok: false,
+          text: data?.error || (isArabic ? 'تعذر حفظ البريد الإلكتروني الاحتياطي.' : 'Could not save fallback email.'),
+        });
+        return;
+      }
+      const savedEmail = data.notificationEmail || '';
+      setFallbackEmailInput(savedEmail);
+      onUpdateMerchantNotificationSettings?.(activeStoreId, { notificationEmail: savedEmail });
+      void updateMerchantNotificationEmailInFirestore(activeStoreId, savedEmail);
+      setFallbackEmailFeedback({
+        ok: true,
+        text: savedEmail
+          ? isArabic
+            ? `تم حفظ البريد الاحتياطي (${savedEmail}) بنجاح ✓`
+            : `Fallback email saved (${savedEmail}) ✓`
+          : isArabic
+            ? 'تم مسح البريد الاحتياطي.'
+            : 'Fallback email cleared.',
+      });
+    } catch {
+      setFallbackEmailFeedback({
+        ok: false,
+        text: isArabic ? 'تعذر الاتصال بالخادم.' : 'Network error.',
+      });
+    } finally {
+      setFallbackEmailSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (typeof activePartnerRecord?.autoRenew === 'boolean') {
@@ -653,6 +1007,40 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     }
   };
 
+  const handleToggleStoreDelivery = async () => {
+    if (!activeStoreId || isTogglingDelivery) return;
+    const nextOffersDelivery = !isStoreDeliveryEnabled;
+    setIsTogglingDelivery(true);
+    try {
+      if (onToggleMerchantDelivery) {
+        onToggleMerchantDelivery(activeStoreId, nextOffersDelivery);
+      }
+      void updateMerchantDeliveryStatusInFirestore(activeStoreId, nextOffersDelivery);
+      try {
+        const headers = await getAuthHeaders();
+        await fetch(`/api/finance/merchants/${encodeURIComponent(activeStoreId)}/delivery-status`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ offersDelivery: nextOffersDelivery }),
+        });
+      } catch {
+        // Firestore & UI state already updated
+      }
+      setChimeTestFeedback(
+        nextOffersDelivery
+          ? isArabic
+            ? '🚚 تم تفعيل توصيل المطعم المباشر — سيظهر خيار التوصيل للزبائن عند الطلب من متجرك.'
+            : '🚚 Store direct delivery ENABLED — customers can now choose delivery at checkout.'
+          : isArabic
+            ? '🏪 تم إيقاف التوصيل — ستكون الطلبات للاستلام المباشر من الفرع فقط.'
+            : '🏪 Direct delivery disabled — orders will be self-pickup only.'
+      );
+      setTimeout(() => setChimeTestFeedback(null), 4500);
+    } finally {
+      setIsTogglingDelivery(false);
+    }
+  };
+
   // Automatically trigger 5-minute loud alarm + browser system notification when a new order arrives
   const prevOrdersCountRef = useRef(orders.length);
   useEffect(() => {
@@ -781,6 +1169,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     }
   }, [showBroadcastModal, showVerifyModal]);
 
+  const [formSubmitError, setFormSubmitError] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     restaurantName: activeStoreNameAr || activeStoreNameEn || '',
     neighborhood: activePartnerRecord?.neighborhood || 'Al Hamra Village',
@@ -821,7 +1210,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const maxDim = 1000;
+        const maxDim = 720;
         let width = img.width;
         let height = img.height;
         if (width > maxDim || height > maxDim) {
@@ -838,12 +1227,14 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.78);
+          const compressed = canvas.toDataURL('image/jpeg', 0.72);
           setFormData((prev) => ({ ...prev, imageUrl: compressed }));
           setImageValidationError(null);
+          setFormSubmitError(null);
         } else {
           setFormData((prev) => ({ ...prev, imageUrl: rawData }));
           setImageValidationError(null);
+          setFormSubmitError(null);
         }
       };
       img.src = rawData;
@@ -904,27 +1295,45 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     e.preventDefault();
     setPriceValidationError(null);
     setImageValidationError(null);
-    if (!formData.title && !formData.titleAr) return;
+    setFormSubmitError(null);
+
+    const resolvedTitleAr = formData.titleAr.trim();
+    const resolvedTitleEn = formData.title.trim();
+    if (!resolvedTitleAr && !resolvedTitleEn) {
+      setFormSubmitError(
+        isArabic
+          ? 'يرجى كتابة اسم الوجبة أو العرض أولاً قبل النشر.'
+          : 'Please enter the meal or offer name before publishing.'
+      );
+      return;
+    }
 
     // Strictly require real uploaded product photo (no photo bank allowed)
     if (!formData.imageUrl || !formData.imageUrl.trim()) {
-      setImageValidationError(
-        isArabic
-          ? 'يجب رفع صورة حقيقية للمنتج أو العرض من جهازك أو الكاميرا قبل النشر.'
-          : 'You must upload a real photo of your product or offer before publishing.'
-      );
+      const msg = isArabic
+        ? 'يجب رفع صورة حقيقية للمنتج أو العرض من جهازك أو الكاميرا قبل النشر.'
+        : 'You must upload a real photo of your product or offer before publishing.';
+      setImageValidationError(msg);
+      setFormSubmitError(msg);
       return;
     }
 
     if (!Number.isFinite(formData.discountedPrice) || formData.discountedPrice < MIN_MERCHANT_ITEM_PRICE_AED) {
-      setPriceValidationError(
-        isArabic
-          ? 'يرجى إدخال سعر بيع صحيح أكبر من 0 درهم.'
-          : 'Please enter a valid selling price greater than 0 AED.'
-      );
+      const msg = isArabic
+        ? 'يرجى إدخال سعر بيع صحيح أكبر من 0 درهم.'
+        : 'Please enter a valid selling price greater than 0 AED.';
+      setPriceValidationError(msg);
+      setFormSubmitError(msg);
       return;
     }
 
+    const safeStock = Math.max(1, Math.round(Number(formData.stock) || 1));
+    const safeStoreName =
+      formData.restaurantName.trim() ||
+      activeStoreNameAr ||
+      activeStoreNameEn ||
+      (isArabic ? 'شريك فلاستر' : 'Flaster Partner');
+    const safePickupWindow = formData.pickupWindow.trim() || '20:00 - 22:30';
     const safeDiscountedPrice = Number(formData.discountedPrice);
     const safeOriginalPrice = Math.max(safeDiscountedPrice, Number(formData.originalPrice) || safeDiscountedPrice);
 
@@ -936,18 +1345,18 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
 
     if (editingListingId && onEditListing) {
       onEditListing(editingListingId, {
-        title: formData.title || formData.titleAr,
-        titleAr: formData.titleAr || formData.title,
-        merchantName: formData.restaurantName,
-        merchantNameAr: formData.restaurantName,
+        title: resolvedTitleEn || resolvedTitleAr,
+        titleAr: resolvedTitleAr || resolvedTitleEn,
+        merchantName: safeStoreName,
+        merchantNameAr: safeStoreName,
         neighborhood: formData.neighborhood,
         category: formData.category,
         offerType: formData.offerType,
         imageUrl: formData.imageUrl,
-        stock: formData.stock,
+        stock: safeStock,
         originalPrice: safeOriginalPrice,
         discountedPrice: safeDiscountedPrice,
-        pickupWindow: formData.pickupWindow,
+        pickupWindow: safePickupWindow,
         expiryTime: expiryIso,
         allergens: parsedAllergens,
         ingredients: formData.ingredients,
@@ -955,19 +1364,19 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       });
     } else {
       onAddListing({
-        title: formData.title || formData.titleAr,
-        titleAr: formData.titleAr || formData.title,
-        merchantName: formData.restaurantName,
-        merchantNameAr: formData.restaurantName,
+        title: resolvedTitleEn || resolvedTitleAr,
+        titleAr: resolvedTitleAr || resolvedTitleEn,
+        merchantName: safeStoreName,
+        merchantNameAr: safeStoreName,
         neighborhood: formData.neighborhood,
         category: formData.category,
         offerType: formData.offerType,
         imageUrl: formData.imageUrl,
-        stock: formData.stock,
-        initialStock: formData.stock,
+        stock: safeStock,
+        initialStock: safeStock,
         originalPrice: safeOriginalPrice,
         discountedPrice: safeDiscountedPrice,
-        pickupWindow: formData.pickupWindow,
+        pickupWindow: safePickupWindow,
         expiryTime: expiryIso,
         allergens: parsedAllergens,
         ingredients: formData.ingredients,
@@ -979,6 +1388,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     setEditingListingId(null);
     setPriceValidationError(null);
     setImageValidationError(null);
+    setFormSubmitError(null);
     setFormData({
       restaurantName: activeStoreNameAr || activeStoreNameEn || '',
       neighborhood: activePartnerRecord?.neighborhood || 'Al Hamra Village',
@@ -1294,6 +1704,30 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   : isArabic
                     ? 'حالة المتجر: مغلق 🔴 (اضغط للفتح)'
                     : 'Store: CLOSED 🔴 (Tap to Open)'}
+              </span>
+            </button>
+          )}
+
+          {activeStoreId && (
+            <button
+              type="button"
+              disabled={isTogglingDelivery}
+              onClick={() => void handleToggleStoreDelivery()}
+              className={`flex-1 md:flex-initial h-11 px-4 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap border-2 ${
+                isStoreDeliveryEnabled
+                  ? 'bg-[#6E8462] hover:bg-[#5B7050] text-white border-[#4F6345]'
+                  : 'bg-white hover:bg-stone-50 text-[#1C1917] border-[#EAE4DC]'
+              }`}
+            >
+              <Truck className="w-4 h-4" />
+              <span>
+                {isStoreDeliveryEnabled
+                  ? isArabic
+                    ? 'توصيل المطعم: متاح 🚚 (اضغط للإيقاف)'
+                    : 'Store Delivery: ON 🚚 (Tap to Disable)'
+                  : isArabic
+                    ? 'توصيل المطعم: غير متاح 🏪 (اضغط للتفعيل)'
+                    : 'Store Delivery: OFF 🏪 (Tap to Enable)'}
               </span>
             </button>
           )}
@@ -1925,35 +2359,193 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       {workspaceTab === 'live_orders' && (
         <div className="space-y-4 animate-in fade-in">
           
-          <div className="bg-[#FFFDF9] rounded-xl border border-[#EAE4DC] p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div className="space-y-1.5">
-              <h3 className="font-headline font-bold text-lg text-[#1C1917] flex items-center gap-2">
-                <Store className="w-5 h-5 text-[#DC2626]" />
-                <span>{isArabic ? 'طلبات الزبائن الواردة لحظياً لمتجرك' : 'Incoming Real-Time Store Orders'}</span>
-              </h3>
-              <p className="text-xs text-[#78716C]">
-                {isArabic 
-                  ? 'عند كل طلب جديد، يرن تنبيه الطلبات القوي تلقائياً لمدة 5 دقائق، وتصل رسالة واتساب تلقائية لرقم متجرك المسجل حتى لو كانت شاشة الموقع مغلقة.'
-                  : 'On every new order, the loud 5-minute alarm rings automatically and an instant WhatsApp alert is dispatched to your registered store number even when the browser is closed.'}
-              </p>
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-900">
-                <MessageSquare className="w-3.5 h-3.5 text-[#059669]" />
-                <span>
-                  {activeStorePhone
-                    ? isArabic
-                      ? `إشعار واتساب التلقائي للطلبات: مفعّل على الرقم ${activeStorePhone}`
-                      : `Auto WhatsApp Order Alerts: Active on ${activeStorePhone}`
-                    : isArabic
-                      ? 'إشعار واتساب التلقائي جاهز — أضف رقم واتساب متجرك لدى الإدارة لاستقبال رسائل الطلبات فورياً'
-                      : 'Auto WhatsApp Order Alerts ready — register your store WhatsApp number with Admin'}
-                </span>
+          <div className="bg-[#FFFDF9] rounded-xl border border-[#EAE4DC] p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="font-headline font-bold text-lg text-[#1C1917] flex items-center gap-2">
+                  <Store className="w-5 h-5 text-[#DC2626]" />
+                  <span>{isArabic ? 'طلبات الزبائن الواردة لحظياً لمتجرك' : 'Incoming Real-Time Store Orders'}</span>
+                </h3>
+                <p className="text-xs text-[#78716C]">
+                  {isArabic
+                    ? 'فعّل إشعارات الطلبات الفورية (Web Push) لتصل تنبيهات الصوت والاهتزاز إلى جهازك حتى عند إغلاق المتصفح، مع بريد إلكتروني احتياطي تلقائي.'
+                    : 'Enable Web Push order notifications to receive instant alerts with sound and vibration even when the browser is closed, backed by an automatic fallback email.'}
+                </p>
               </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="font-metric text-xs bg-[#FAF7F2] border border-[#EAE4DC] px-3 py-1.5 rounded-full text-[#1C1917] font-bold">
+              <span className="font-metric text-xs bg-[#FAF7F2] border border-[#EAE4DC] px-3 py-1.5 rounded-full text-[#1C1917] font-bold shrink-0">
                 {orders.length} {isArabic ? 'إجمالي طلبات اليوم' : 'total today'}
               </span>
+            </div>
+
+            {/* Real Web Push (PWA) Order Notifications + Email Fallback Card */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {pushStatus.enabled ? (
+                    <BellRing className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <BellOff className="w-4 h-4 text-amber-600" />
+                  )}
+                  <span className="text-xs font-extrabold text-slate-900">
+                    {isArabic
+                      ? 'إشعارات الطلبات الفورية (Web Push PWA)'
+                      : 'Restaurant Order Notifications (Web Push PWA)'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {pushStatus.enabled ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2.5 py-0.5 rounded-full">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {isArabic
+                        ? `مفعّلة ✓ (${pushStatus.subscriptionCount} جهاز)`
+                        : `Notifications Enabled ✓ (${pushStatus.subscriptionCount} device${pushStatus.subscriptionCount === 1 ? '' : 's'})`}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-900 bg-amber-100 border border-amber-300 px-2.5 py-0.5 rounded-full">
+                      <AlertCircle className="w-3.5 h-3.5" />
+                      {isArabic ? 'غير مفعّلة' : 'Notifications Not Enabled'}
+                    </span>
+                  )}
+                  <PWAInstallButton lang={lang} compact />
+                </div>
+              </div>
+
+              {/* Honest Not Configured warning when VAPID keys are missing on server */}
+              {pushStatus.loaded && !pushStatus.configured && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-[11px] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    {isArabic
+                      ? 'مفاتيح Web Push (VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY) غير مضبوطة على الخادم بعد. أضفها في متغيرات البيئة لتفعيل الإشعارات الفورية.'
+                      : 'Server Web Push keys (VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY) are not configured yet. Add them to your server environment variables to activate push delivery.'}
+                  </span>
+                </div>
+              )}
+
+              {/* iOS Safari standalone notice */}
+              {isIosSafariNotStandalone() && (
+                <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-blue-950 text-[11px] flex items-start gap-2">
+                  <Smartphone className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                  <span>
+                    {isArabic
+                      ? 'على iPhone/iPad: اضغط زر المشاركة (Share) ← «إضافة إلى الشاشة الرئيسية» (Add to Home Screen)، ثم افتح التطبيق المثبت لتفعيل إشعارات الطلبات.'
+                      : 'On iPhone/iPad: tap Share → Add to Home Screen first, then open the installed app to enable Web Push alerts.'}
+                  </span>
+                </div>
+              )}
+
+              {/* Action Buttons Row */}
+              <div className="flex flex-wrap items-center gap-2">
+                {!thisDeviceSubscribed ? (
+                  <button
+                    type="button"
+                    disabled={pushLoading}
+                    onClick={() => void handleEnableOrderNotifications()}
+                    className="h-9 px-4 rounded-lg bg-[#9E1B28] hover:bg-[#7F1D1D] text-white font-bold text-xs inline-flex items-center gap-2 shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {pushLoading ? (
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <BellRing className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isArabic ? 'تفعيل إشعارات الطلبات' : 'Enable order notifications'}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={pushTesting}
+                      onClick={() => void handleSendTestPush()}
+                      className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {pushTesting ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isArabic ? 'إرسال إشعار تجريبي' : 'Send Test Notification'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={pushLoading}
+                      onClick={() => void handleDisableOrderNotifications()}
+                      className="h-9 px-3.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <BellOff className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'إيقاف على هذا الجهاز' : 'Disable on this device'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {pushFeedback && (
+                <p className={`text-[11px] font-bold ${pushFeedback.ok ? 'text-emerald-800' : 'text-red-700'}`}>
+                  {pushFeedback.text}
+                </p>
+              )}
+
+              {/* Automatic Email Fallback Settings */}
+              <div className="pt-3 border-t border-slate-200 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[11px] font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-slate-600" />
+                    <span>
+                      {isArabic
+                        ? 'البريد الإلكتروني الاحتياطي للطلبات (يُرسل تلقائياً إذا لم يصل إشعار Web Push):'
+                        : 'Fallback Order Alert Email (automatically sent if Web Push is off or fails):'}
+                    </span>
+                  </label>
+                  {pushStatus.loaded && (
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                        pushStatus.emailFallbackConfigured
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {pushStatus.emailFallbackConfigured
+                        ? isArabic
+                          ? `خادم البريد جاهز (${pushStatus.emailProvider})`
+                          : `Email server ready (${pushStatus.emailProvider})`
+                        : isArabic
+                          ? 'خادم البريد غير مضبوط بعد'
+                          : 'Email server not configured yet'}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={fallbackEmailInput}
+                    onChange={(e) => setFallbackEmailInput(e.target.value)}
+                    placeholder="orders@restaurant.ae"
+                    className="h-9 px-3 rounded-lg bg-white border border-slate-300 text-xs font-metric text-slate-900 focus:outline-none focus:border-slate-800 flex-1 max-w-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={fallbackEmailSaving}
+                    onClick={() => void handleSaveFallbackEmail()}
+                    className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {fallbackEmailSaving
+                      ? isArabic
+                        ? 'جاري الحفظ...'
+                        : 'Saving...'
+                      : isArabic
+                        ? 'حفظ البريد الاحتياطي'
+                        : 'Save Fallback Email'}
+                  </button>
+                </div>
+
+                {fallbackEmailFeedback && (
+                  <p className={`text-[11px] font-bold ${fallbackEmailFeedback.ok ? 'text-emerald-800' : 'text-red-700'}`}>
+                    {fallbackEmailFeedback.text}
+                  </p>
+                )}
+              </div>
             </div>
           </div>
 
@@ -2845,7 +3437,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
             </div>
 
             {/* Scrollable Form Body */}
-            <form onSubmit={handleSubmitBroadcast} className="flex-1 flex flex-col min-h-0">
+            <form onSubmit={handleSubmitBroadcast} noValidate className="flex-1 flex flex-col min-h-0">
               <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 text-xs overscroll-contain">
                 
                 {/* 1. Store Name & Service Zone */}
@@ -3170,53 +3762,66 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                     </div>
                   )}
 
-                  {/* Locked Automatic Price Preview (+1.50 AED blended silently into customer price) */}
-                  <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between text-amber-950 font-bold">
-                      <span className="flex items-center gap-1.5">
-                        <Lock className="w-3.5 h-3.5 text-amber-700" />
+                  {/* Automatic Customer Price Preview */}
+                  {CUSTOMER_SERVICE_FEE_AED > 0 ? (
+                    <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-300 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between text-amber-950 font-bold">
+                        <span className="flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 text-amber-700" />
+                          <span>
+                            {isArabic
+                              ? 'احتساب السعر التلقائي للزبون (مقفل وغير قابل للتعديل):'
+                              : 'Automatic Customer Price Breakdown (Locked):'}
+                          </span>
+                        </span>
+                        <span className="text-[10px] font-extrabold text-amber-900">
+                          {isArabic ? 'تلقائي ومقفل' : 'Locked'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-amber-200/80 font-metric text-[11px] tabular-nums">
+                        <div className="bg-white/80 rounded-lg p-2 border border-amber-200/70">
+                          <span className="text-[#78716C] block text-[10px] font-sans">
+                            {isArabic ? 'سعر الصنف (لك)' : 'Your Price'}
+                          </span>
+                          <strong className="text-[#1C1917] text-xs">
+                            {Math.max(0, formData.discountedPrice || 0).toFixed(2)} {t.currency}
+                          </strong>
+                        </div>
+                        <div className="bg-white/80 rounded-lg p-2 border border-amber-200/70">
+                          <span className="text-amber-800 block text-[10px] font-sans">
+                            {isArabic ? 'إضافة المنصة (ثابتة)' : 'Platform Markup'}
+                          </span>
+                          <strong className="text-amber-700 text-xs">
+                            +{CUSTOMER_SERVICE_FEE_AED.toFixed(2)} {t.currency}
+                          </strong>
+                        </div>
+                        <div className="bg-emerald-50 rounded-lg p-2 border border-emerald-200">
+                          <span className="text-emerald-800 block text-[10px] font-sans">
+                            {isArabic ? 'السعر الظاهر للزبون' : 'Customer Display Price'}
+                          </span>
+                          <strong className="text-emerald-900 text-xs font-extrabold">
+                            {(Math.max(0, formData.discountedPrice || 0) + CUSTOMER_SERVICE_FEE_AED).toFixed(2)} {t.currency}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between text-emerald-950 font-bold">
                         <span>
-                          {isArabic
-                            ? 'احتساب السعر التلقائي للزبون (مقفل وغير قابل للتعديل):'
-                            : 'Automatic Customer Price Breakdown (Locked):'}
+                          {isArabic ? 'السعر الظاهر للزبون في التطبيق:' : 'Final Customer Display Price:'}
                         </span>
-                      </span>
-                      <span className="text-[10px] font-extrabold text-amber-900">
-                        {isArabic ? 'تلقائي ومقفل' : 'Locked'}
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 pt-1.5 border-t border-amber-200/80 font-metric text-[11px] tabular-nums">
-                      <div className="bg-white/80 rounded-lg p-2 border border-amber-200/70">
-                        <span className="text-[#78716C] block text-[10px] font-sans">
-                          {isArabic ? 'سعر الصنف (لك)' : 'Your Price'}
-                        </span>
-                        <strong className="text-[#1C1917] text-xs">
+                        <span className="font-metric font-extrabold text-sm text-emerald-800 tabular-nums">
                           {Math.max(0, formData.discountedPrice || 0).toFixed(2)} {t.currency}
-                        </strong>
-                      </div>
-                      <div className="bg-white/80 rounded-lg p-2 border border-amber-200/70">
-                        <span className="text-amber-800 block text-[10px] font-sans">
-                          {isArabic ? 'إضافة المنصة (ثابتة)' : 'Platform Markup'}
                         </span>
-                        <strong className="text-amber-700 text-xs">
-                          +{CUSTOMER_SERVICE_FEE_AED.toFixed(2)} {t.currency}
-                        </strong>
                       </div>
-                      <div className="bg-emerald-50 rounded-lg p-2 border border-emerald-200">
-                        <span className="text-emerald-800 block text-[10px] font-sans">
-                          {isArabic ? 'رسوم خدمة الدفع' : 'Payment Service Fee'}
-                        </span>
-                        <strong className="text-emerald-900 text-xs font-extrabold">
-                          {(Math.max(0, formData.discountedPrice || 0) + CUSTOMER_SERVICE_FEE_AED).toFixed(2)} {t.currency}
-                        </strong>
-                      </div>
+                      <p className="text-[11px] text-emerald-800 leading-relaxed">
+                        {isArabic
+                          ? 'يظهر للزبون نفس السعر الذي تحدده بدون أي رسوم خدمة إضافية (0.00 درهم)، ويدفع الزبون مباشرة في مطعمك وتُسجَّل عمولة المنصة المتفق عليها تلقائياً.'
+                          : 'Customers see your exact price with zero added service fee (0.00 AED). Customers pay directly at your store and the agreed commission is tracked automatically.'}
+                      </p>
                     </div>
-                    <p className="text-[10px] text-amber-900 leading-relaxed">
-                      {isArabic
-                        ? `تُضاف ${CUSTOMER_SERVICE_FEE_AED.toFixed(2)} درهم تلقائياً ضمن السعر النهائي المعروض للزبون دون إظهارها كرسوم منفصلة، ولا يمكن تعديلها.`
-                        : `${CUSTOMER_SERVICE_FEE_AED.toFixed(2)} AED is seamlessly included in the displayed customer price with no separate fee line shown.`}
-                    </p>
-                  </div>
+                  )}
                 </div>
 
                 {/* 6. Pickup Window & Offer Duration (Hours, 1 Week, 2 Weeks, 3 Weeks, 1 Month) */}
@@ -3304,31 +3909,40 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
 
               </div>
 
-              {/* Sticky Form Footer with Close and Submit Actions */}
-              <div className="sticky bottom-0 z-20 bg-[#FAF7F2] border-t border-[#EAE4DC] px-5 py-3.5 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingListingId(null);
-                    setShowBroadcastModal(false);
-                  }}
-                  className="px-5 py-2.5 rounded-xl border border-[#EAE4DC] bg-white hover:bg-stone-50 text-stone-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                  <span>{isArabic ? 'إلغاء وخروج' : 'Cancel & Exit'}</span>
-                </button>
+              {/* Sticky Form Footer with Inline Validation Error, Close, and Submit Actions */}
+              <div className="sticky bottom-0 z-20 bg-[#FAF7F2] border-t border-[#EAE4DC] px-5 py-3.5 space-y-2.5">
+                {formSubmitError && (
+                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-red-900 text-xs font-bold flex items-center gap-2 animate-in fade-in">
+                    <span>⚠️</span>
+                    <span>{formSubmitError}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingListingId(null);
+                      setFormSubmitError(null);
+                      setShowBroadcastModal(false);
+                    }}
+                    className="px-5 py-2.5 rounded-xl border border-[#EAE4DC] bg-white hover:bg-stone-50 text-stone-700 font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                    <span>{isArabic ? 'إلغاء وخروج' : 'Cancel & Exit'}</span>
+                  </button>
 
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-headline font-bold text-xs shadow-lg shadow-red-600/25 active:scale-95 transition-all cursor-pointer flex items-center gap-2"
-                >
-                  <Sparkles className="w-4 h-4 text-amber-300" />
-                  <span>
-                    {editingListingId
-                      ? (isArabic ? 'حفظ التعديلات وتحديث العرض فوراً ✓' : 'Save Changes & Update Offer ✓')
-                      : (isArabic ? 'نشر العرض في المتجر الآن 🚀' : t.launchBroadcast)}
-                  </span>
-                </button>
+                  <button
+                    type="submit"
+                    className="px-6 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-headline font-bold text-xs shadow-lg shadow-red-600/25 active:scale-95 transition-all cursor-pointer flex items-center gap-2"
+                  >
+                    <Sparkles className="w-4 h-4 text-amber-300" />
+                    <span>
+                      {editingListingId
+                        ? (isArabic ? 'حفظ التعديلات وتحديث العرض فوراً ✓' : 'Save Changes & Update Offer ✓')
+                        : (isArabic ? 'نشر العرض في المتجر الآن 🚀' : t.launchBroadcast)}
+                    </span>
+                  </button>
+                </div>
               </div>
 
             </form>

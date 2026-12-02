@@ -58,7 +58,7 @@ import {
 import { useAuth } from './context/AuthContext';
 import { Header } from './components/Header';
 import { EcoTicker } from './components/EcoTicker';
-import { CategoryFilter } from './components/CategoryFilter';
+import { CategoryFilter, PriceSortOption } from './components/CategoryFilter';
 import { SurplusCard } from './components/SurplusCard';
 import { SunsetUrgencyBanner } from './components/SunsetUrgencyBanner';
 import { ItemDetailModal } from './components/ItemDetailModal';
@@ -72,7 +72,7 @@ import { InteractiveMapView } from './components/InteractiveMapView';
 import { PaymentModal } from './components/PaymentModal';
 import { GlobalDomTranslator } from './components/GlobalDomTranslator';
 import { LoyaltyWalletModal } from './components/LoyaltyWalletModal';
-import { CustomerAuthModal } from './components/CustomerAuthModal';
+import { CustomerAuthModal, MagicLinkVerifiedPayload } from './components/CustomerAuthModal';
 import { AddressManagerModal } from './components/AddressManagerModal';
 import { DigitalReceiptModal } from './components/DigitalReceiptModal';
 import { FAQModal } from './components/FAQModal';
@@ -107,8 +107,9 @@ export default function App() {
   const [viewMode, setViewMode] = useState<'consumer' | 'merchant' | 'admin'>('consumer');
   const [selectedLocation, setSelectedLocation] = useState<string>('region-all');
   const [selectedCategory, setSelectedCategory] = useState<Category>('all');
-  const [selectedOfferSection, setSelectedOfferSection] = useState<'all' | OfferSection>('all');
+  const [selectedOfferSection, setSelectedOfferSection] = useState<OfferSection>('surplus');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [priceSort, setPriceSort] = useState<PriceSortOption>('default');
   const [filterExpiringOnly, setFilterExpiringOnly] = useState<boolean>(false);
   const [isMapView, setIsMapView] = useState<boolean>(false);
   const [showFavoritesOnly, setShowFavoritesOnly] = useState<boolean>(false);
@@ -152,6 +153,8 @@ export default function App() {
 
   // Core Data State (Clean production slate synced live with Firestore)
   const [items, setItems] = useState<SurplusItem[]>(INITIAL_SURPLUS_ITEMS);
+  const recentlyAddedItemsRef = React.useRef<SurplusItem[]>([]);
+  const publicCatalogItemsRef = React.useRef<SurplusItem[]>([]);
   const [merchantListings, setMerchantListings] = useState<MerchantListing[]>(INITIAL_MERCHANT_LISTINGS);
   const [pausedListingIds, setPausedListingIds] = useState<string[]>([]);
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
@@ -176,6 +179,8 @@ export default function App() {
 
   // Customer Services & Modals
   const [isCustomerAuthOpen, setIsCustomerAuthOpen] = useState(false);
+  const [authRequiredForCheckout, setAuthRequiredForCheckout] = useState(false);
+  const [pendingCheckoutAfterAuth, setPendingCheckoutAfterAuth] = useState<{ item: SurplusItem; quantity: number }[] | null>(null);
   const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [isFaqModalOpen, setIsFaqModalOpen] = useState(false);
   const [isSupportModalOpen, setIsSupportModalOpen] = useState(false);
@@ -188,6 +193,7 @@ export default function App() {
   const [isMerchantAuthenticated, setIsMerchantAuthenticated] = useState(false);
   const [authenticatedMerchant, setAuthenticatedMerchant] = useState<MerchantAccountPublicInfo | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [merchantInitialTab, setMerchantInitialTab] = useState<'inventory' | 'live_orders' | 'subscriptions' | 'settlements'>('inventory');
 
   // Dynamic Platform Commission Rate
   const [platformCommissionRate, setPlatformCommissionRate] = useState<number>(15);
@@ -234,6 +240,63 @@ export default function App() {
         it.merchant.id === merchantId ? { ...it, merchant: { ...it.merchant, isOpen } } : it
       )
     );
+  };
+
+  const handleToggleMerchantDelivery = (merchantId: string, offersDelivery: boolean) => {
+    setMerchantPartners((prev) =>
+      prev.map((m) => (m.id === merchantId ? { ...m, offersDelivery } : m))
+    );
+    setItems((prev) =>
+      prev.map((it) =>
+        it.merchant.id === merchantId
+          ? { ...it, merchant: { ...it.merchant, offersDelivery } }
+          : it
+      )
+    );
+  };
+
+  const [magicLinkVerifiedResult, setMagicLinkVerifiedResult] =
+    useState<MagicLinkVerifiedPayload | null>(null);
+
+  const handleUpdateMerchantNotificationSettings = (
+    merchantId: string,
+    updates: {
+      notificationEmail?: string;
+      pushEnabled?: boolean;
+      pushSubscriptionCount?: number;
+    }
+  ) => {
+    setMerchantPartners((prev) =>
+      prev.map((m) =>
+        m.id === merchantId
+          ? {
+              ...m,
+              ...(updates.notificationEmail !== undefined
+                ? { notificationEmail: updates.notificationEmail || undefined }
+                : {}),
+              ...(typeof updates.pushEnabled === 'boolean'
+                ? { pushEnabled: updates.pushEnabled }
+                : {}),
+              ...(typeof updates.pushSubscriptionCount === 'number'
+                ? { pushSubscriptionCount: updates.pushSubscriptionCount }
+                : {}),
+            }
+          : m
+      )
+    );
+  };
+
+  const doesItemStoreOfferDelivery = (item: SurplusItem): boolean => {
+    const matched = merchantPartners.find(
+      (m) =>
+        (item.merchant.id && m.id === item.merchant.id) ||
+        m.name === item.merchant.name ||
+        m.nameAr === item.merchant.nameAr
+    );
+    if (matched && typeof matched.offersDelivery === 'boolean') {
+      return matched.offersDelivery;
+    }
+    return Boolean(item.merchant.offersDelivery);
   };
 
   const isItemStoreClosed = (item: SurplusItem): boolean => {
@@ -297,8 +360,11 @@ export default function App() {
           currentUser.displayName ||
           currentUser.email?.split('@')[0] ||
           (lang === 'ar' ? 'حساب فلاستر' : 'Flaster Account'),
-        phone: currentUser.phone || '+971504116994',
+        phone: currentUser.phone || '',
+        phoneVerified: false,
         email: currentUser.email || '',
+        emailVerified: Boolean(currentUser.email),
+        verificationMethod: currentUser.email ? 'google' : undefined,
         savedAddresses,
         loyaltyPoints,
         welcomeBonusClaimed: false,
@@ -307,6 +373,87 @@ export default function App() {
       });
     }
   }, [currentUser, customerProfile, lang, loyaltyPoints, savedAddresses]);
+
+  // Intercept one-click Email Magic Link verification (?verifyEmailToken=...&email=...)
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('verifyEmailToken');
+      const email = params.get('email');
+      if (!token || !email) return;
+
+      // Immediately clean the single-use token from the browser URL bar
+      params.delete('verifyEmailToken');
+      params.delete('email');
+      const cleanQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+
+      void (async () => {
+        try {
+          const res = await fetch('/api/auth/email-verify/confirm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email.trim().toLowerCase(), token: token.trim() }),
+          });
+          const data = await res.json();
+          if (res.ok && data?.success) {
+            setMagicLinkVerifiedResult({
+              email: data.verifiedEmail || email.trim().toLowerCase(),
+              phone: data.phone || '',
+              verifiedAt: data.verifiedAt || new Date().toISOString(),
+              verificationProof: data.verificationProof || '',
+            });
+            setIsCustomerAuthOpen(true);
+            setLiveNotification({
+              title: lang === 'ar' ? 'تم توثيق بريدك الإلكتروني ✓' : 'Email Verified ✓',
+              body:
+                lang === 'ar'
+                  ? 'أكمل اسمك لحفظ حسابك والبدء في الطلب.'
+                  : 'Complete your name to finish activating your account.',
+            });
+            setTimeout(() => setLiveNotification(null), 5000);
+          } else {
+            setLiveNotification({
+              title: lang === 'ar' ? 'تعذر التحقق من الرابط' : 'Verification Link Invalid',
+              body:
+                data?.error ||
+                (lang === 'ar'
+                  ? 'انتهت صلاحية رابط التحقق أو تم استخدامه مسبقاً.'
+                  : 'This magic link has expired or was already used.'),
+            });
+            setTimeout(() => setLiveNotification(null), 6000);
+          }
+        } catch {
+          // ignore transient network failure
+        }
+      })();
+    } catch {
+      // ignore URL parsing error
+    }
+  }, [lang]);
+
+  // Direct link from Web Push / Email new order notification (/merchant-orders or ?portal=merchant&tab=orders)
+  // Opens the login-protected Restaurant Orders Dashboard directly on the new orders list.
+  useEffect(() => {
+    try {
+      const path = window.location.pathname.replace(/\/+$/, '');
+      const params = new URLSearchParams(window.location.search);
+      const isMerchantOrdersLink =
+        path === '/merchant-orders' ||
+        params.get('portal') === 'merchant';
+      if (isMerchantOrdersLink) {
+        setMerchantInitialTab('live_orders');
+        if (isMerchantAuthenticated || isMasterFounder) {
+          setViewMode('merchant');
+        } else {
+          setIsAuthModalOpen(true);
+        }
+      }
+    } catch {
+      // ignore URL parsing error
+    }
+  }, [isMasterFounder, isMerchantAuthenticated]);
 
   // Auto-authenticate master founders & keep active Partner Portal store synced live with Admin changes
   useEffect(() => {
@@ -387,8 +534,49 @@ export default function App() {
 
   // Reactive Firestore Live Stream for Surplus Items, Partner Merchants, and Platform Settings
   useEffect(() => {
+    let active = true;
+    const mergeCatalogSources = (liveItems: SurplusItem[]) => {
+      let customLocal: SurplusItem[] = [];
+      try {
+        const raw = localStorage.getItem('flaster_custom_surplus_items');
+        if (raw) {
+          customLocal = JSON.parse(raw);
+        }
+      } catch {
+        // ignore
+      }
+      const map = new Map<string, SurplusItem>();
+      // Recently published items in this session take highest precedence so Firestore snapshots never wipe them out
+      recentlyAddedItemsRef.current.forEach((it) => map.set(it.id, it));
+      customLocal.forEach((it) => {
+        if (!map.has(it.id)) map.set(it.id, it);
+      });
+      publicCatalogItemsRef.current.forEach((it) => {
+        if (!map.has(it.id)) map.set(it.id, it);
+      });
+      liveItems.forEach((it) => {
+        if (!map.has(it.id)) map.set(it.id, it);
+      });
+      return Array.from(map.values());
+    };
+
+    const latestFirestoreItemsRef = { current: [] as SurplusItem[] };
+
+    fetch('/api/orders/public-catalog')
+      .then((res) => res.json())
+      .then((data) => {
+        if (active && data.success && Array.isArray(data.items) && data.items.length > 0) {
+          publicCatalogItemsRef.current = data.items as SurplusItem[];
+          setItems(mergeCatalogSources(latestFirestoreItemsRef.current));
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback
+      });
+
     const unsubscribeItems = subscribeToSurplusItems((liveItems) => {
-      setItems(liveItems);
+      latestFirestoreItemsRef.current = liveItems;
+      setItems(mergeCatalogSources(liveItems));
     });
     const unsubscribeMerchants = subscribeToMerchantPartners((liveMerchants) => {
       setMerchantPartners(liveMerchants);
@@ -400,6 +588,7 @@ export default function App() {
       }
     });
     return () => {
+      active = false;
       unsubscribeItems();
       unsubscribeMerchants();
       unsubscribeSettings();
@@ -696,7 +885,15 @@ export default function App() {
     setIsCartOpen(true);
   };
 
-  // Initiate Direct Checkout from modal or map
+  const isCustomerVerified = Boolean(
+    customerProfile?.phone &&
+      customerProfile.phone.replace(/\D/g, '').length >= 7 &&
+      (customerProfile?.emailVerified ||
+        Boolean(customerProfile?.verificationProof) ||
+        (currentUser && !currentUser.isAnonymous && currentUser.email))
+  );
+
+  // Initiate Direct Checkout from modal or map (Blocked until phone or fallback email is verified)
   const handleInitiateDirectCheckout = (item: SurplusItem, quantity: number = 1) => {
     if (isItemStoreClosed(item)) {
       setLiveNotification({
@@ -708,14 +905,28 @@ export default function App() {
       setTimeout(() => setLiveNotification(null), 4000);
       return;
     }
+    if (!isCustomerVerified) {
+      setPendingCheckoutAfterAuth([{ item, quantity }]);
+      setSelectedItem(null);
+      setAuthRequiredForCheckout(true);
+      setIsCustomerAuthOpen(true);
+      return;
+    }
     setCheckoutItems([{ item, quantity }]);
     setSelectedItem(null);
     setIsPaymentOpen(true);
   };
 
-  // Initiate Checkout for Cart
+  // Initiate Checkout for Cart (Blocked until phone or fallback email is verified)
   const handleInitiateCartCheckout = () => {
     if (cartItems.length === 0) return;
+    if (!isCustomerVerified) {
+      setPendingCheckoutAfterAuth(cartItems);
+      setIsCartOpen(false);
+      setAuthRequiredForCheckout(true);
+      setIsCustomerAuthOpen(true);
+      return;
+    }
     setCheckoutItems(cartItems);
     setIsCartOpen(false);
     setIsPaymentOpen(true);
@@ -776,8 +987,13 @@ export default function App() {
       paymentStatus?: Order['paymentStatus'];
       paymentGateway?: string;
     }
-  ) => {
-    if (itemsForOrder.length === 0) return;
+  ): Promise<{ success: boolean; error?: string }> => {
+    if (itemsForOrder.length === 0) {
+      return {
+        success: false,
+        error: lang === 'ar' ? 'السلة فارغة، يرجى اختيار صنف أولاً.' : 'No items selected for order.',
+      };
+    }
 
     const customerUid = currentUser?.uid || customerProfile?.id || 'customer-rak-demo';
     const primaryMerchantId = itemsForOrder[0]?.item.merchant.id || 'merchant-waldorf';
@@ -787,12 +1003,15 @@ export default function App() {
       customerId: customerUid,
       customerName: details.customerName,
       customerPhone: details.customerPhone,
+      customerEmail: customerProfile?.email || currentUser?.email || undefined,
+      verificationProof: customerProfile?.verificationProof,
       merchantId: primaryMerchantId,
       items: itemsForOrder.map((ci) => ({
         itemId: ci.item.id,
         quantity: ci.quantity,
       })),
-      fulfillmentType: 'pickup',
+      fulfillmentType: details.fulfillmentType || 'pickup',
+      deliveryAddress: details.fulfillmentType === 'delivery' ? details.deliveryAddress : undefined,
       paymentMethod: details.paymentMethod,
       paymentStatus: details.paymentStatus,
       paymentTransactionId: details.paymentTransactionId,
@@ -801,16 +1020,23 @@ export default function App() {
     });
 
     if (serverRes.serverRejected) {
+      if (serverRes.verificationRequired) {
+        setPendingCheckoutAfterAuth(itemsForOrder);
+        setIsPaymentOpen(false);
+        setAuthRequiredForCheckout(true);
+        setIsCustomerAuthOpen(true);
+      }
+      const errorText =
+        serverRes.error ||
+        (lang === 'ar'
+          ? 'تعذر تأكيد الطلب من الخادم. يرجى التحقق من الكمية والنقاط والمحاولة مجدداً.'
+          : 'Order could not be confirmed by the server. Please check stock and points.');
       setLiveNotification({
         title: lang === 'ar' ? '⚠️ تعذر إتمام الطلب' : '⚠️ Order Rejected by Server',
-        body:
-          serverRes.error ||
-          (lang === 'ar'
-            ? 'تعذر تأكيد الطلب من الخادم. يرجى التحقق من الكمية والنقاط والمحاولة مجدداً.'
-            : 'Order could not be confirmed by the server. Please check stock and points.'),
+        body: errorText,
       });
       setTimeout(() => setLiveNotification(null), 5500);
-      return;
+      return { success: false, error: errorText };
     }
 
     const authoritativePointsRedeemed = serverRes.success
@@ -838,9 +1064,30 @@ export default function App() {
     const nextInvSeq = invoiceCounter;
     setInvoiceCounter((prev) => prev + itemsForOrder.length);
 
+    const enrichOrderMerchantPhone = (ord: Order): Order => {
+      if (ord.item?.merchant?.phone) return ord;
+      const matchedPartner = merchantPartners.find(
+        (m) =>
+          (ord.item?.merchant?.id && m.id === ord.item.merchant.id) ||
+          m.name === ord.item?.merchant?.name ||
+          m.nameAr === ord.item?.merchant?.nameAr
+      );
+      if (!matchedPartner?.phone) return ord;
+      return {
+        ...ord,
+        item: {
+          ...ord.item,
+          merchant: {
+            ...ord.item.merchant,
+            phone: matchedPartner.phone,
+          },
+        },
+      };
+    };
+
     const newOrders: Order[] =
       serverRes.success && serverRes.order && itemsForOrder.length === 1
-        ? [serverRes.order]
+        ? [enrichOrderMerchantPhone(serverRes.order)]
         : itemsForOrder.map((ci, idx) => {
             const subtotalFils =
               idx === 0 && serverRes.success && typeof serverRes.subtotalFils === 'number'
@@ -886,6 +1133,14 @@ export default function App() {
             const frozenCommissionFils = Math.round((subtotalFils * frozenCommissionPercent) / 100);
             const frozenMerchantEarningsFils = Math.max(0, subtotalFils - frozenCommissionFils);
 
+            const enrichedItem: SurplusItem = {
+              ...ci.item,
+              merchant: {
+                ...ci.item.merchant,
+                phone: ci.item.merchant.phone || matchedPartner?.phone,
+              },
+            };
+
             const newOrderObj: Order = {
               id: idx === 0 ? backendOrderId : `${backendOrderId}-${idx}`,
               code:
@@ -906,7 +1161,7 @@ export default function App() {
               platformCommissionFils: frozenCommissionFils,
               merchantEarningsFils: frozenMerchantEarningsFils,
               subscriptionTierAtOrder: tierKey,
-              item: ci.item,
+              item: enrichedItem,
               quantity: ci.quantity,
               totalAed: finalPaid,
               serviceFeeAed: filsToAed(serviceFeeFils),
@@ -921,7 +1176,8 @@ export default function App() {
               pickupDate: ci.item.pickupDate,
               status: 'active',
               workflowStatus: 'placed',
-              fulfillmentType: 'pickup',
+              fulfillmentType: details.fulfillmentType || 'pickup',
+              deliveryAddress: details.fulfillmentType === 'delivery' ? details.deliveryAddress : undefined,
               customerId: customerUid,
               customerName: details.customerName,
               customerPhone: details.customerPhone,
@@ -963,14 +1219,19 @@ export default function App() {
     playOrderNotificationAlarm();
 
     setIsPaymentOpen(false);
-    setIsOrdersOpen(true);
+    if (newOrders[0]) {
+      setReceiptOrder(newOrders[0]);
+      setIsReceiptModalOpen(true);
+    } else {
+      setIsOrdersOpen(true);
+    }
 
     // Live in-app toast
     setLiveNotification({
-      title: lang === 'ar' ? '🔔 تم استلام وتأكيد طلبك بنجاح!' : '🔔 Rescue Order Placed!',
+      title: lang === 'ar' ? '🧾 تم تأكيد طلبك وإصدار فاتورة الشراء!' : '🧾 Order Confirmed & Invoice Ready!',
       body: lang === 'ar'
-        ? `تم إشعار مطبخ ${itemsForOrder[0]?.item.merchant.nameAr || 'المطعم'} ومزامنة الطلب فوراً. كود الاستلام جاهز الآن.`
-        : `Kitchen notified and order synced immediately. Your digital QR pass is ready.`
+        ? `تم إشعار ${itemsForOrder[0]?.item.merchant.nameAr || 'المطعم'} بالطلب. احتفظ بصورة الفاتورة وأبرزها للمطعم عند الاستلام.`
+        : `Store notified immediately. Save your purchase invoice and show it to the restaurant upon collection.`
     });
     setTimeout(() => setLiveNotification(null), 5500);
 
@@ -983,6 +1244,7 @@ export default function App() {
     } catch {
       // safe fallback
     }
+    return { success: true };
   };
 
   // Payment Success Execution from Modal
@@ -997,8 +1259,8 @@ export default function App() {
     paymentTransactionId?: string;
     paymentStatus?: Order['paymentStatus'];
     paymentGateway?: string;
-  }) => {
-    await completeOrderCreation(checkoutItems, details);
+  }): Promise<{ success: boolean; error?: string }> => {
+    return completeOrderCreation(checkoutItems, details);
   };
 
   // Handle Return URL after Hosted Ziina / Stripe Payment Redirect (Orders & Partner Subscriptions)
@@ -1359,18 +1621,25 @@ export default function App() {
     setTimeout(() => setLiveNotification(null), 4500);
   };
 
-  // Customer Authentication Success — preserve any existing saved points & show simple welcome message
+  // Customer Authentication Success — preserve saved points & resume pending checkout if gated
   const handleCustomerAuthSuccess = (profile: CustomerProfile) => {
     setCustomerProfile(profile);
     setSavedAddresses(profile.savedAddresses);
     setLoyaltyPoints((prev) => Math.max(prev, profile.loyaltyPoints || 0));
     setIsCustomerAuthOpen(false);
+    setAuthRequiredForCheckout(false);
+
+    if (pendingCheckoutAfterAuth && pendingCheckoutAfterAuth.length > 0) {
+      setCheckoutItems(pendingCheckoutAfterAuth);
+      setPendingCheckoutAfterAuth(null);
+      setIsPaymentOpen(true);
+    }
 
     setLiveNotification({
-      title: lang === 'ar' ? '🎉 أهلاً بك في فلاستر!' : '🎉 Welcome to Flaster!',
+      title: lang === 'ar' ? '🎉 تم التوثيق بنجاح!' : '🎉 Verified & Signed In!',
       body: lang === 'ar'
-        ? 'تم تسجيل دخولك بنجاح وإضافة نقاطك الترحيبية وحفظها تلقائياً في حسابك.'
-        : 'Welcome! Your welcome loyalty points have been added and saved automatically to your account.'
+        ? 'تم توثيق حسابك بنجاح ويمكنك إتمام طلباتك الآن.'
+        : 'Your account is verified and ready to place orders.'
     });
     setTimeout(() => setLiveNotification(null), 5000);
   };
@@ -1487,6 +1756,9 @@ export default function App() {
         avatar: activePartner?.avatar || newListingData.imageUrl,
         address: activePartner?.address || `${resolvedNeighborhood}, Ras Al Khaimah`,
         addressAr: activePartner?.addressAr || `${resolvedNeighborhoodAr}، رأس الخيمة`,
+        phone: activePartner?.phone || authenticatedMerchant?.phone,
+        isOpen: activePartner?.isOpen !== false,
+        offersDelivery: Boolean(activePartner?.offersDelivery),
         lat: activePartner?.lat ?? 25.7925,
         lng: activePartner?.lng ?? 55.9555,
       },
@@ -1528,9 +1800,36 @@ export default function App() {
       tags: ['Fresh Food Item', 'Self-Pickup']
     };
 
+    recentlyAddedItemsRef.current = [
+      newSurplusItem,
+      ...recentlyAddedItemsRef.current.filter((it) => it.id !== sharedItemId),
+    ];
     setItems((prev) => [newSurplusItem, ...prev.filter((it) => it.id !== sharedItemId)]);
+    // Guarantee the newly added item is immediately visible on the Home Screen in its matching section
+    setSelectedOfferSection(newSurplusItem.offerType === 'discounted' ? 'discounted' : 'surplus');
+    setSelectedCategory('all');
+    setShowFavoritesOnly(false);
+    setFilterExpiringOnly(false);
+    setSearchQuery('');
+    try {
+      const existingCustomStr = localStorage.getItem('flaster_custom_surplus_items');
+      const existingCustom: SurplusItem[] = existingCustomStr ? JSON.parse(existingCustomStr) : [];
+      const nextCustom = [newSurplusItem, ...existingCustom.filter((it) => it.id !== sharedItemId)];
+      localStorage.setItem('flaster_custom_surplus_items', JSON.stringify(nextCustom));
+    } catch {
+      // Storage quota fallback: item remains persisted via recentlyAddedItemsRef + backend catalog + Firestore
+    }
     void saveSurplusItemToFirestore(newSurplusItem);
     void registerCatalogItemOnBackend(newSurplusItem);
+
+    setLiveNotification({
+      title: lang === 'ar' ? '✅ تم نشر الصنف في الشاشة الرئيسية!' : '✅ Item Published Live on Home Screen!',
+      body:
+        lang === 'ar'
+          ? `تمت إضافة «${newSurplusItem.title.ar}» بنجاح وأصبح ظاهراً للعملاء في الشاشة الرئيسية.`
+          : `"${newSurplusItem.title.en}" has been published and is now live on the Home Screen.`,
+    });
+    setTimeout(() => setLiveNotification(null), 5000);
   };
 
   const handleEditMerchantListing = (listingId: string, updated: Partial<MerchantListing>) => {
@@ -1580,6 +1879,17 @@ export default function App() {
           expiryTime: updated.expiryTime || it.expiryTime,
         };
 
+        try {
+          const existingCustomStr = localStorage.getItem('flaster_custom_surplus_items');
+          if (existingCustomStr) {
+            const existingCustom: SurplusItem[] = JSON.parse(existingCustomStr);
+            const nextCustom = existingCustom.map((item) => (item.id === updatedItem.id ? updatedItem : item));
+            localStorage.setItem('flaster_custom_surplus_items', JSON.stringify(nextCustom));
+          }
+        } catch {
+          // ignore
+        }
+
         void saveSurplusItemToFirestore(updatedItem);
         void registerCatalogItemOnBackend(updatedItem);
         return updatedItem;
@@ -1623,6 +1933,21 @@ export default function App() {
             (it.title.en !== existingListing.title && it.title.ar !== existingListing.titleAr))
       )
     );
+    try {
+      const existingCustomStr = localStorage.getItem('flaster_custom_surplus_items');
+      if (existingCustomStr) {
+        const existingCustom: SurplusItem[] = JSON.parse(existingCustomStr);
+        const nextCustom = existingCustom.filter(
+          (it) =>
+            it.id !== listingId &&
+            (!existingListing ||
+              (it.title.en !== existingListing.title && it.title.ar !== existingListing.titleAr))
+        );
+        localStorage.setItem('flaster_custom_surplus_items', JSON.stringify(nextCustom));
+      }
+    } catch {
+      // ignore
+    }
   };
 
   // Derive live Partner Portal listings directly from Firestore items + local listings for the active store
@@ -1730,7 +2055,7 @@ export default function App() {
     const baseList = items.filter((item) => {
       if (pausedListingIds.includes(item.id)) return false;
       if (isSurplusItemExpired(item.expiryTime)) return false;
-      if (selectedOfferSection !== 'all') {
+      if (selectedOfferSection) {
         const itemSection: OfferSection = item.offerType === 'discounted' ? 'discounted' : 'surplus';
         if (itemSection !== selectedOfferSection) return false;
       }
@@ -1763,12 +2088,21 @@ export default function App() {
       return true;
     });
 
+    const applyPriceSort = (list: SurplusItem[]) => {
+      if (priceSort === 'default') return list;
+      return [...list].sort((a, b) => {
+        const priceA = getCustomerItemPriceAed(a.discountedPrice);
+        const priceB = getCustomerItemPriceAed(b.discountedPrice);
+        return priceSort === 'price_asc' ? priceA - priceB : priceB - priceA;
+      });
+    };
+
     if (!selectedLocation || selectedLocation === 'region-all' || selectedLocation === 'rak_all') {
-      return baseList;
+      return applyPriceSort(baseList);
     }
 
     const activeReg = regions.find((r) => r.id === selectedLocation);
-    if (!activeReg) return baseList;
+    if (!activeReg) return applyPriceSort(baseList);
 
     const exactMatches = baseList.filter((item) =>
       item.merchant.neighborhood.toLowerCase().includes(activeReg.name.toLowerCase()) ||
@@ -1779,24 +2113,24 @@ export default function App() {
 
     // If region has 20-30 or enough items, return them. If fewer than 10, pad with closest items until at least 10.
     if (exactMatches.length >= 10 || exactMatches.length >= baseList.length) {
-      return exactMatches;
+      return applyPriceSort(exactMatches);
     }
 
     const otherItems = baseList.filter((item) => !exactMatches.includes(item));
-    return [...exactMatches, ...otherItems].slice(0, Math.max(10, exactMatches.length));
-  }, [items, pausedListingIds, selectedOfferSection, selectedLocation, regions, selectedCategory, showFavoritesOnly, favorites, filterExpiringOnly, searchQuery]);
+    return applyPriceSort([...exactMatches, ...otherItems].slice(0, Math.max(10, exactMatches.length)));
+  }, [items, pausedListingIds, selectedOfferSection, selectedLocation, regions, selectedCategory, showFavoritesOnly, favorites, filterExpiringOnly, searchQuery, priceSort]);
 
   const activeOrdersCount = orders.filter((o) => o.status === 'active').length;
   const rescuedMealsCount = orders.reduce((sum, o) => sum + o.quantity, 0);
   const totalSavedAed = orders.reduce((sum, o) => sum + (o.item.originalPrice - o.item.discountedPrice) * o.quantity, 0);
 
   return (
-    <div className="flaster-page-canvas min-h-screen w-full max-w-full flex flex-col bg-[#FAF7F2] text-[#1C1917] selection:bg-[#DC2626] selection:text-white relative transition-colors duration-200">
+    <div className="flaster-page-canvas min-h-screen w-full max-w-full flex flex-col bg-white text-[#1C1917] selection:bg-[#DC2626] selection:text-white relative transition-colors duration-200">
       <GlobalDomTranslator lang={lang} />
       
       {/* Floating Live Notification Alert Toast */}
       {liveNotification && (
-        <div className="fixed bottom-6 start-6 end-6 sm:end-auto z-50 max-w-md bg-stone-900 text-stone-100 rounded-2xl p-4 shadow-2xl border border-stone-800 flex items-start gap-3.5 animate-in slide-in-from-bottom-5">
+        <div className="fixed bottom-6 start-6 end-6 sm:end-auto z-[9999] max-w-md bg-stone-900 text-stone-100 rounded-2xl p-4 shadow-2xl border border-stone-800 flex items-start gap-3.5 animate-in slide-in-from-bottom-5">
           <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#DC2626] to-amber-500 text-white flex items-center justify-center shrink-0 shadow">
             <BellRing className="w-5 h-5 animate-bounce" />
           </div>
@@ -1889,6 +2223,8 @@ export default function App() {
             onAddPartnerStore={handleAddPartnerStore}
             onDeleteMerchant={handleDeleteMerchant}
             onUpdateMerchantStatus={handleUpdateMerchantStatus}
+            onToggleMerchantDelivery={handleToggleMerchantDelivery}
+            onUpdateMerchantNotificationSettings={handleUpdateMerchantNotificationSettings}
             platformSettings={platformSettings}
             onUpdatePlatformSettings={setPlatformSettings}
             onSwitchToMarketplace={() => setViewMode('consumer')}
@@ -1902,6 +2238,7 @@ export default function App() {
       ) : viewMode === 'merchant' ? (
         <main className="flex-1">
           <MerchantWorkspace
+            initialTab={merchantInitialTab}
             listings={derivedMerchantListings}
             orders={
               authenticatedMerchant
@@ -1943,6 +2280,8 @@ export default function App() {
                 : undefined
             }
             onToggleMerchantOpen={handleToggleMerchantOpen}
+            onUpdateMerchantNotificationSettings={handleUpdateMerchantNotificationSettings}
+            onToggleMerchantDelivery={handleToggleMerchantDelivery}
             onSubscriptionUpdated={handleMerchantSubscriptionUpdated}
             platformCommissionPercent={platformCommissionRate}
             platformSettings={platformSettings}
@@ -2050,29 +2389,7 @@ export default function App() {
 
           {/* Primary Section Tabs: Surplus Food vs Discounted Meals */}
           <section className="space-y-4">
-            <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-2 shadow-sm grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedOfferSection('all')}
-                className={`py-3 px-3 sm:px-4 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                  selectedOfferSection === 'all'
-                    ? 'bg-[#9E1B28] text-white shadow-sm'
-                    : 'bg-transparent text-[#57534E] hover:bg-[#FAF7F2] hover:text-[#1C1917]'
-                }`}
-              >
-                <LayoutGrid className="w-4 h-4 shrink-0" />
-                <span className="truncate">{lang === 'ar' ? 'الكل' : 'All'}</span>
-                <span
-                  className={`font-metric text-[11px] px-1.5 py-0.5 rounded-md tabular-nums ${
-                    selectedOfferSection === 'all'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-[#FAF7F2] text-[#78716C]'
-                  }`}
-                >
-                  {offerSectionCounts.all}
-                </span>
-              </button>
-
+            <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-2 shadow-sm grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedOfferSection('surplus')}
@@ -2083,7 +2400,7 @@ export default function App() {
                 }`}
               >
                 <Leaf className="w-4 h-4 shrink-0" />
-                <span className="truncate">{lang === 'ar' ? 'قسم الفائض' : 'Surplus'}</span>
+                <span className="truncate">{lang === 'ar' ? 'الفائض' : 'Surplus'}</span>
                 <span
                   className={`font-metric text-[11px] px-1.5 py-0.5 rounded-md tabular-nums ${
                     selectedOfferSection === 'surplus'
@@ -2135,6 +2452,8 @@ export default function App() {
               regions={regions}
               selectedLocation={selectedLocation}
               onLocationChange={setSelectedLocation}
+              priceSort={priceSort}
+              onPriceSortChange={setPriceSort}
             />
           </section>
 
@@ -2215,11 +2534,12 @@ export default function App() {
                 </p>
                 <button
                   onClick={() => {
-                    setSelectedOfferSection('all');
+                    setSelectedOfferSection('surplus');
                     setSelectedCategory('all');
                     setSearchQuery('');
                     setFilterExpiringOnly(false);
                     setShowFavoritesOnly(false);
+                    setPriceSort('default');
                   }}
                   className="px-5 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-bold shadow-md shadow-red-600/20 transition-all cursor-pointer"
                 >
@@ -2360,6 +2680,9 @@ export default function App() {
         customerPointsBalance={loyaltyPoints}
         savedAddresses={savedAddresses}
         customerProfile={customerProfile}
+        storeOffersDelivery={
+          checkoutItems.length > 0 ? doesItemStoreOfferDelivery(checkoutItems[0].item) : false
+        }
         onPaymentSuccess={handlePaymentSuccess}
       />
 
@@ -2400,13 +2723,19 @@ export default function App() {
         onSuccess={handleAuthSuccess}
       />
 
-      {/* Customer Mobile OTP & Profile Auth Modal */}
+      {/* Customer Email Verification (6-Digit Code + Magic Link) & Required Phone Auth Modal */}
       <CustomerAuthModal
         isOpen={isCustomerAuthOpen}
-        onClose={() => setIsCustomerAuthOpen(false)}
+        onClose={() => {
+          setIsCustomerAuthOpen(false);
+          setAuthRequiredForCheckout(false);
+        }}
         lang={lang}
         onAuthSuccess={handleCustomerAuthSuccess}
         initialProfile={customerProfile}
+        requireVerificationNotice={authRequiredForCheckout}
+        magicLinkVerifiedResult={magicLinkVerifiedResult}
+        onClearMagicLinkResult={() => setMagicLinkVerifiedResult(null)}
       />
 
       {/* Address Management Modal (Home, Work, Pickup Location) */}

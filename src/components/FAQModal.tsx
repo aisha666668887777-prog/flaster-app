@@ -36,8 +36,8 @@ export const FAQModal: React.FC<FAQModalProps> = ({
     {
       qAr: 'كيف أستلم طلبي من المطعم أو المخبز؟',
       qEn: 'How do I collect my surplus order?',
-      aAr: 'الأمر بسيط جداً! بعد إتمام حجز الوجبة في التطبيق، ستحصل فوراً على تذكرة استلام رقمية (Digital Pass) تحتوي على رمز QR وكود من 6 أرقام. توجه للمطعم خلال فترة الاستلام المحددة (Pickup Window)، واعرض الشاشة للموظف عند الكاونتر ليقوم بمسح الكود وتسليمك البوكس مباشرة.',
-      aEn: 'Very easy! After confirming your order, you get an instant Digital Pass with a QR code and 6-digit number. Show it at the counter during the pickup window to collect your freshly packed surplus box.',
+      aAr: 'الأمر بسيط جداً! بعد إتمام حجز الوجبة في التطبيق، ستحصل فوراً على فاتورة إلكترونية رقمية تحتوي على رقم استلام مكون من أربع أرقام ووقت الطلب، بالإضافة إلى رمز QR. احرص على الاحتفاظ بصورة الفاتورة لأنها مهمة جداً لاستلام طلبك مباشرة من المطعم عند الكاونتر.',
+      aEn: 'Very easy! After confirming your order, you get an instant digital invoice with a 4-digit pickup number, timestamp, and QR code. Keep the receipt image safe as it is essential for picking up your order at the counter.',
       icon: Store
     },
     {
@@ -50,21 +50,21 @@ export const FAQModal: React.FC<FAQModalProps> = ({
     {
       qAr: 'ما هي طرق الدفع المتاحة في تطبيق فلاستر Flaster؟',
       qEn: 'What payment methods are available in Flaster?',
-      aAr: 'نوفر لك خيارات دفع متعددة ومرنة: يمكنك الدفع الإلكتروني الآمن عبر Apple Pay أو البطاقات الائتمانية والخصم المباشر (Visa / MasterCard)، أو اختيار الدفع نقداً عند الاستلام بالفرع (Cash on Counter) دون الحاجة لبطاقة بنكية.',
-      aEn: 'We support Apple Pay, Credit/Debit cards (Visa, MasterCard), and Cash on Counter pickup without requiring a card.',
+      aAr: 'تختار عروضك وتؤكد الطلب من تطبيق فلاستر لتصدر لك فاتورة الشراء فوراً برقم الاستلام، ثم تتوجه إلى المطعم وتبرز الفاتورة وتدفع المبلغ مباشرة عند المطعم (نقداً أو بالبطاقة عبر جهاز المطعم). وفي حال كان المطعم يوفر خدمة التوصيل المباشر، يمكنك اختيار التوصيل والدفع لمندوب المطعم عند الاستلام.',
+      aEn: 'Place your order in Flaster to immediately receive your purchase invoice with your pickup number, then show the invoice at the restaurant and pay directly (cash or card POS). If a restaurant offers its own direct delivery, you can pay the restaurant driver on delivery.',
       icon: CreditCard
     },
     {
       qAr: 'كيف أكسب نقاط فلاستر وأستبدلها بخصم؟',
       qEn: 'How do I earn and redeem Flaster points?',
-      aAr: 'تُحفظ نقاطك تلقائياً في حسابك! يمكنك جمع النقاط عبر تسجيل الدخول اليومي (+1 نقطة يومياً)، ومتابعة منصاتنا الرسمية من داخل نافذة «نقاطي» (+5 نقاط لكل منصة بعد توثيق اسم حسابك)، وإتمام الطلبات (+15 نقطة لكل طلب)، ومشاركة تقييمك (+10 نقاط). كل 100 نقطة = 1 درهم، والحد الأدنى للاستبدال هو 1000 نقطة (10 دراهم).',
-      aEn: 'Your points are saved automatically to your account! Earn points via daily check-in (+1 pt), following our official social channels inside "My Points" (+5 pts per platform with handle verification), completed orders (+15 pts), and reviews (+10 pts). Every 100 points = 1 AED, with a minimum redemption of 1,000 points (10 AED).',
+      aAr: 'تُحفظ نقاطك تلقائياً في حسابك! يمكنك جمع النقاط عبر تسجيل الدخول اليومي (+1 نقطة يومياً)، ومتابعة حساباتنا الرسمية الستة من داخل نافذة «نقاطي» (+5 نقاط لكل منصة بعد مراجعة الإدارة والتأكد من متابعتك الفعلية)، وإتمام الطلبات (+15 نقطة لكل طلب)، ومشاركة تقييمك (+10 نقاط). كل 100 نقطة = 1 درهم، والحد الأدنى للاستبدال هو 500 نقطة (5 دراهم).',
+      aEn: 'Your points are saved automatically to your account! Earn points via daily check-in (+1 pt), following our 6 official social accounts inside "My Points" (+5 pts per platform once Admin verifies your follow), completed orders (+15 pts), and reviews (+10 pts). Every 100 points = 1 AED, with a minimum redemption of 500 points (5 AED).',
       icon: Gift
     },
     {
       qAr: 'هل وجبات وأطعمة الفائض صالحة وطازجة ومضمونة؟',
       qEn: 'Is the surplus food safe, fresh, and guaranteed?',
-      aAr: 'نعم بنسبة 100%! الأطعمة الفائضة ليست طعاماً بائتاً أو تالفاً على الإطلاق، بل هي وجبات طازجة، بوفيهات فنادق فاخرة، ومخبوزات حرفية تم إعدادها في نفس اليوم وزادت عن حاجة البيع اليومي. جميع شركائنا مرخصون وملتزمون بأعلى معايير سلامة الغذاء في دولة الإمارات.',
+      aAr: 'نعم بنسبة 100% الأطعمة الفائضة ليست طعاماً بائتاً أو تالفاً على الإطلاق ، بل هي وجبات طازجه ولذيذه ، في المطاعم والكفتيريات أو المخابز والكافيهات، تم إعدادها في نفس اليوم وزادت عن حاجة البيع اليومي. جميع شركائنا مرخصون وملتزمون بأعلى معايير سلامة الغذاء في دولة الإمارات.',
       aEn: '100% yes! Surplus food is freshly prepared the same day by licensed hotels, bakeries, and kitchens. It is perfectly edible and strictly compliant with UAE food safety regulations.',
       icon: ShieldCheck
     },
@@ -165,7 +165,7 @@ export const FAQModal: React.FC<FAQModalProps> = ({
             className="px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors"
           >
             <MessageSquare className="w-3.5 h-3.5" />
-            <span>{isArabic ? 'تواصل مع خدمة العملاء بالواتساب' : 'WhatsApp Support'}</span>
+            <span>{isArabic ? 'تواصل مع خدمة العملاء' : 'Customer Support'}</span>
           </button>
         </div>
 

@@ -157,7 +157,7 @@ export const translations = {
     brandName: "فلاستر | Flaster",
     brandSubtitle: "استمتع بالأفضل ووفر الأكثر",
     tagline: "FLASTER • استمتع بالأفضل ووفر الأكثر • وفّر 50-70% على أشهى الوجبات الطازجة",
-    searchPlaceholder: "ابحث عن المطاعم، المخابز، السوبرماركت، المشاريع...",
+    searchPlaceholder: "إبحث عن المطاعم/الكوفيهات/المخابز",
     locationLabel: "اختر المنطقة",
     changeLocation: "تغيير",
     allLocations: "جميع المناطق المشمولة",

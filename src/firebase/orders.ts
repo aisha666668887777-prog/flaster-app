@@ -5,6 +5,8 @@ export interface SubmitOrderPayload {
   customerId: string;
   customerName: string;
   customerPhone: string;
+  customerEmail?: string;
+  verificationProof?: string;
   deliveryAddress?: string;
   merchantId: string;
   items: { itemId: string; quantity: number }[];
@@ -20,6 +22,7 @@ export interface SubmitOrderPayload {
 export interface SubmitOrderResponse {
   success: boolean;
   serverRejected?: boolean;
+  verificationRequired?: boolean;
   statusCode?: number;
   orderId?: string;
   invoiceNumber?: string;

@@ -69,7 +69,7 @@ export interface LoyaltyConfig {
   reviewRewardPoints: number; // 10 points
   pointsPerAed: number; // 100 points = 1 AED (1 point = 1 fil)
   expirationDays: number; // 120 days (4 months)
-  minRedemptionPoints: number; // 1000 points (10 AED)
+  minRedemptionPoints: number; // 500 points (5 AED)
   maxRedemptionPointsPerOrder: number; // 5000 points (50 AED)
   maxClaimsPerIpPerHour: number; // Rate limit per IP/device
 }
@@ -82,7 +82,7 @@ export const loyaltyConfig: LoyaltyConfig = {
   reviewRewardPoints: 10,
   pointsPerAed: 100,
   expirationDays: 120,
-  minRedemptionPoints: 1000,
+  minRedemptionPoints: 500,
   maxRedemptionPointsPerOrder: 5000,
   maxClaimsPerIpPerHour: 5,
 };
@@ -581,13 +581,134 @@ export function claimDailyLoginReward(customerId: string): {
   };
 }
 
-const ALLOWED_SOCIAL_FOLLOW_PAGES = new Set(['instagram', 'tiktok', 'snapchat', 'facebook', 'x']);
+const ALLOWED_SOCIAL_FOLLOW_PAGES = new Set([
+  'instagram',
+  'tiktok',
+  'facebook',
+  'x',
+  'youtube',
+  'threads',
+]);
 const SOCIAL_FOLLOW_POINTS = 5;
 
+const BLOCKED_SERVER_HANDLES = new Set([
+  'flaster',
+  'flaster.ae',
+  'flasterae',
+  'flaster_ae',
+  'flasterapp',
+  'flaster-v2o',
+  'test',
+  'testing',
+  'tester',
+  'user',
+  'username',
+  'admin',
+  'asdf',
+  'qwerty',
+  'abc',
+  'abcd',
+  '1234',
+  '12345',
+  '123456',
+  'none',
+  'null',
+  'fake',
+  'random',
+  'follow',
+  'followed',
+  'done',
+  'تم',
+  'متابع',
+  'تابعت',
+  'تست',
+  'تجربة',
+  'حساب',
+  'اسم',
+]);
+
 /**
- * Social Media Follow Reward: 5 points per official Flaster platform (5 platforms total = max 25 points)
+ * Validates customer social follow submission and records it as PENDING Admin review.
+ * Zero points are awarded until an Admin verifies the customer actually followed our official page.
  */
 export function claimSocialFollowReward(
+  customerId: string,
+  pageId: string,
+  handle?: string
+): {
+  success: boolean;
+  status?: 'pending' | 'active';
+  pointsAwarded: number;
+  alreadyClaimed: boolean;
+  claimedSocialPages: string[];
+  wallet: CustomerWallet;
+  message: string;
+} {
+  const normalizedPage = String(pageId || '').trim().toLowerCase();
+  const rawHandle = typeof handle === 'string' ? handle.trim().slice(0, 64) : '';
+  const stripped = rawHandle.replace(/^@+/, '').trim();
+  const compact = stripped.toLowerCase().replace(/\s+/g, '');
+  const wallet = getOrCreateWallet(customerId);
+  const currentClaimed = Array.isArray(wallet.claimedSocialPages) ? wallet.claimedSocialPages : [];
+
+  if (!ALLOWED_SOCIAL_FOLLOW_PAGES.has(normalizedPage)) {
+    return {
+      success: false,
+      pointsAwarded: 0,
+      alreadyClaimed: false,
+      claimedSocialPages: currentClaimed,
+      wallet,
+      message: 'مكافأة النقاط تشمل منصات فلاستر الست الرسمية المعتمدة فقط.',
+    };
+  }
+
+  if (currentClaimed.includes(normalizedPage)) {
+    return {
+      success: false,
+      status: 'active',
+      pointsAwarded: 0,
+      alreadyClaimed: true,
+      claimedSocialPages: currentClaimed,
+      wallet,
+      message: 'لقد حصلت مسبقاً على نقاط متابعة هذه المنصة (5 نقاط).',
+    };
+  }
+
+  if (
+    stripped.length < 3 ||
+    BLOCKED_SERVER_HANDLES.has(compact) ||
+    compact.includes('flaster') ||
+    /^(.)\1+$/u.test(compact) ||
+    (normalizedPage !== 'facebook' &&
+      (/\s/.test(stripped) || !/^[a-zA-Z0-9._-]{3,35}$/.test(stripped) || !/[a-zA-Z]/.test(stripped)))
+  ) {
+    return {
+      success: false,
+      pointsAwarded: 0,
+      alreadyClaimed: false,
+      claimedSocialPages: currentClaimed,
+      wallet,
+      message: 'يرجى إدخال اسم حسابك الشخصي الحقيقي (وليس اسماً عشوائياً أو اسم حساب فلاستر).',
+    };
+  }
+
+  // Strictly PENDING — never credit points before Admin verifies the real follow
+  return {
+    success: true,
+    status: 'pending',
+    pointsAwarded: 0,
+    alreadyClaimed: false,
+    claimedSocialPages: currentClaimed,
+    wallet,
+    message:
+      'تم استلام طلب توثيق متابعتك بنجاح! سيتم مراجعة حسابك من قِبل الإدارة وإضافة +5 نقاط فور تأكيد المتابعة الفعلية.',
+  };
+}
+
+/**
+ * Admin Approval: Credits 5 points AFTER Admin confirms the customer actually followed the official page.
+ */
+export function approveSocialFollowReward(
   customerId: string,
   pageId: string,
   handle?: string
@@ -611,18 +732,18 @@ export function claimSocialFollowReward(
       alreadyClaimed: false,
       claimedSocialPages: currentClaimed,
       wallet,
-      message: 'مكافأة النقاط تشمل منصات فلاستر الخمس الرسمية المعتمدة فقط.',
+      message: 'منصة غير معتمدة.',
     };
   }
 
   if (currentClaimed.includes(normalizedPage)) {
     return {
-      success: false,
+      success: true,
       pointsAwarded: 0,
       alreadyClaimed: true,
       claimedSocialPages: currentClaimed,
       wallet,
-      message: 'لقد حصلت مسبقاً على نقاط متابعة هذه المنصة (5 نقاط).',
+      message: 'تم اعتماد ومنح نقاط هذه المنصة مسبقاً.',
     };
   }
 
@@ -646,7 +767,7 @@ export function claimSocialFollowReward(
     equivalentFils: SOCIAL_FOLLOW_POINTS,
     equivalentAed: filsToAed(SOCIAL_FOLLOW_POINTS),
     note: cleanHandle
-      ? `مكافأة متابعة ${normalizedPage} (${cleanHandle}) — +${SOCIAL_FOLLOW_POINTS} نقاط`
+      ? `مكافأة متابعة موثّقة ${normalizedPage} (${cleanHandle}) — +${SOCIAL_FOLLOW_POINTS} نقاط`
       : `مكافأة متابعة منصة فلاستر (${normalizedPage}) — +${SOCIAL_FOLLOW_POINTS} نقاط`,
     status: 'COMPLETED',
     createdAt: nowIso,
@@ -661,7 +782,7 @@ export function claimSocialFollowReward(
     alreadyClaimed: false,
     claimedSocialPages: nextClaimed,
     wallet,
-    message: `🎉 شكراً لمتابعتك! تمت إضافة ${SOCIAL_FOLLOW_POINTS} نقاط إلى محفظتك (${nextClaimed.length}/5 منصات).`,
+    message: `✓ تم تأكيد المتابعة وإضافة ${SOCIAL_FOLLOW_POINTS} نقاط إلى محفظة العميل (${nextClaimed.length}/6 منصات).`,
   };
 }
 

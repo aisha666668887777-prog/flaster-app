@@ -9,6 +9,9 @@
         "name": { "type": "string", "maxLength": 120 },
         "phone": { "type": "string", "maxLength": 32 },
         "email": { "type": "string", "maxLength": 200 },
+        "phoneVerified": { "type": "boolean" },
+        "emailVerified": { "type": "boolean" },
+        "emailVerifiedAt": { "type": "string", "maxLength": 64 },
         "loyaltyPoints": { "type": "number" },
         "welcomeBonusClaimed": { "type": "boolean" },
         "completedOrdersCount": { "type": "number" },
@@ -57,17 +60,18 @@
     },
     "SocialFollowClaim": {
       "title": "Social Media Follow Verification Claim",
-      "description": "Tracks customer @handle per social platform for admin audit and unfollow point deduction",
+      "description": "Tracks customer @handle per social platform for admin verification, approval (+5 pts), rejection, and unfollow deduction",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-+]+$" },
         "customerId": { "type": "string", "maxLength": 128 },
         "customerName": { "type": "string", "maxLength": 120 },
-        "pageId": { "type": "string", "enum": ["instagram", "tiktok", "snapchat", "facebook", "x"] },
+        "pageId": { "type": "string", "enum": ["instagram", "tiktok", "snapchat", "facebook", "x", "youtube", "threads"] },
         "handle": { "type": "string", "maxLength": 64 },
         "pointsAwarded": { "type": "number" },
-        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "status": { "type": "string", "enum": ["pending", "active", "rejected", "revoked"] },
         "claimedAt": { "type": "string", "maxLength": 64 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
         "revokedAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -97,7 +101,7 @@
           "type": "string",
           "enum": ["placed", "accepted", "preparing", "ready", "picked_up", "delivered", "completed", "cancelled"]
         },
-        "fulfillmentType": { "type": "string", "enum": ["pickup"] },
+        "fulfillmentType": { "type": "string", "enum": ["pickup", "delivery"] },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -148,7 +152,11 @@
         "lastSubscriptionAmountAed": { "type": "number" },
         "subscriptionPaymentProvider": { "type": "string", "enum": ["ziina", "stripe", "sandbox", "admin"] },
         "isOpen": { "type": "boolean" },
+        "offersDelivery": { "type": "boolean" },
         "isVerified": { "type": "boolean" },
+        "notificationEmail": { "type": "string", "maxLength": 200 },
+        "pushEnabled": { "type": "boolean" },
+        "pushSubscriptionCount": { "type": "number" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "name", "nameAr", "commissionPercent", "isVerified", "updatedAt"]
@@ -228,6 +236,40 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["merchantId", "tier", "autoRenew", "updatedAt"]
+    },
+    "MerchantPushSubscription": {
+      "title": "Restaurant Web Push Subscription",
+      "description": "W3C Web Push (VAPID) browser/PWA subscription for a restaurant device",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "merchantId": { "type": "string", "maxLength": 128 },
+        "endpoint": { "type": "string", "maxLength": 1000 },
+        "p256dh": { "type": "string", "maxLength": 300 },
+        "auth": { "type": "string", "maxLength": 128 },
+        "deviceLabel": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "merchantId", "endpoint", "p256dh", "auth", "createdAt", "updatedAt"]
+    },
+    "OrderNotificationLog": {
+      "title": "Order Notification Delivery Log",
+      "description": "Server-written audit log of every restaurant Web Push and Email Fallback delivery attempt",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "orderCode": { "type": "string", "maxLength": 64 },
+        "merchantId": { "type": "string", "maxLength": 128 },
+        "merchantName": { "type": "string", "maxLength": 160 },
+        "channel": { "type": "string", "enum": ["web_push", "email_fallback"] },
+        "status": { "type": "string", "enum": ["sent", "failed", "skipped"] },
+        "reason": { "type": "string", "maxLength": 300 },
+        "target": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "orderId", "merchantId", "channel", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -257,7 +299,11 @@
     },
     "/merchants/{merchantId}": {
       "schema": { "$ref": "#/entities/Merchant" },
-      "description": "Merchant directory and commission rates; editable strictly by admins"
+      "description": "Merchant directory, commission rates, Web Push status, and fallback notification email"
+    },
+    "/merchant_push_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/MerchantPushSubscription" },
+      "description": "Per-restaurant Web Push device subscriptions accessible only by the owning merchant or admins"
     },
     "/merchant_credentials/{merchantId}": {
       "schema": { "$ref": "#/entities/MerchantCredential" },
@@ -266,6 +312,10 @@
     "/merchant_subscriptions/{merchantId}": {
       "schema": { "$ref": "#/entities/MerchantSubscription" },
       "description": "Server-only recurring subscription provider IDs (Stripe subscription/customer IDs); client read/write strictly denied"
+    },
+    "/order_notification_logs/{logId}": {
+      "schema": { "$ref": "#/entities/OrderNotificationLog" },
+      "description": "Server-written restaurant Web Push & Email Fallback delivery logs readable only by admins"
     },
     "/commission_logs/{logId}": {
       "schema": { "$ref": "#/entities/CommissionLog" },

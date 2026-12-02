@@ -35,10 +35,13 @@ export default defineConfig(() => {
         },
       },
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
         injectRegister: null,
         manifestFilename: 'manifest.json',
-        includeAssets: ['flaster-app-icon.jpg'],
+        includeAssets: ['flaster-app-icon.jpg', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
           id: '/',
           name: 'Flaster • فلاستر - استمتع بالأفضل ووفر الأكثر',
@@ -74,81 +77,14 @@ export default defineConfig(() => {
             },
           ],
         },
-        devOptions: {
-          enabled: false,
-        },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          skipWaiting: true,
-          clientsClaim: true,
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/service-worker.js', '**/google*.html', '**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [
-            /^\/__cookie_check/,
-            /^\/api\//,
-            /^\/sitemap\.xml/,
-            /^\/robots\.txt/,
-            /^\/google.*\.html/,
-          ],
-          runtimeCaching: [
-            {
-              // Never cache live backend API routes (orders, payments, auth, loyalty, health)
-              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
-              handler: 'NetworkOnly',
-            },
-            {
-              // Never cache Firebase Auth or Firestore live API calls
-              urlPattern: /^https:\/\/(firestore|identitytoolkit|securetoken)\.googleapis\.com\/.*/i,
-              handler: 'NetworkOnly',
-            },
-            {
-              // Same-origin images & icons: fast load with background refresh
-              urlPattern: ({ request, url }) =>
-                request.destination === 'image' &&
-                url.origin === self.location.origin,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'flaster-images-cache',
-                expiration: {
-                  maxEntries: 80,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
+        },
+        devOptions: {
+          enabled: true,
+          type: 'module',
         },
       }),
     ],

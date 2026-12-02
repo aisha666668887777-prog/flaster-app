@@ -200,7 +200,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200 text-[11px] text-emerald-950 space-y-1">
                 <p className="font-bold flex items-center gap-1.5 text-emerald-900">
                   <Store className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>{isArabic ? 'استلام شخصي من المطعم فقط (لا يوجد توصيل)' : 'Self-Pickup at Restaurant Only (No Delivery)'}</span>
+                  <span>
+                    {isArabic
+                      ? 'الطلب عبر فلاستر والدفع مباشرة عند المطعم (كاش أو بطاقة)'
+                      : 'Order on Flaster & pay directly at the restaurant (cash or card)'}
+                  </span>
                 </p>
                 <p className="text-emerald-800">{t.cartNotice}</p>
               </div>

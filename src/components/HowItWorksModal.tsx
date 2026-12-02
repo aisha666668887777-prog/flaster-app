@@ -149,12 +149,12 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                       3
                     </div>
                     <h5 className="font-bold text-[#0F172A]">
-                      {isArabic ? 'مسح الكود وتسليم الطلب' : 'Scan Pass at Counter'}
+                      {isArabic ? 'التحقق من الفاتورة والتسليم' : 'Verify Invoice & Hand Over'}
                     </h5>
                     <p className="text-[#64748B] text-[11px] leading-relaxed">
                       {isArabic 
-                        ? 'عندما يحضر الزبون للكاونتر، يبرز لك كود QR على جواله؛ تسلمه طلبه وتنتهي العملية في 10 ثوانٍ!' 
-                        : 'Customer arrives with their QR pass; verify it in 10 seconds and hand over the food item!'}
+                        ? 'عندما يحضر الزبون للكاونتر يبرز لك فاتورة الشراء ورقم الاستلام (4 أرقام)، تستلم منه الدفع مباشرة وتسلمه طلبه في ثوانٍ!' 
+                        : 'Customer shows their purchase invoice with the 4-digit pickup code; collect payment directly and hand over the order!'}
                     </p>
                   </div>
 
@@ -182,13 +182,13 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
               <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
                 <p className="font-bold text-sm text-[#065F46]">
                   {isArabic 
-                    ? '🛍️ تجربة الزبون: وجبات فاخرة من فنادق ومخابز 5 نجوم بنصف السعر' 
-                    : 'Customer Promise: 5-Star resort buffets and artisan bakeries at 50-70% off'}
+                    ? '🛍️ تجربة الزبون: وجبات طازجة وعروض حصرية من المطاعم والمخابز والكافيهات بأفضل الأسعار' 
+                    : 'Customer Promise: Fresh meals & deals from local restaurants, bakeries & cafes'}
                 </p>
                 <p className="text-[11px] text-emerald-800 leading-relaxed">
                   {isArabic 
-                    ? 'كل وجبة طازجة ومعدّة اليوم بأيدي أمهر الطهاة، تحجزها وتستلمها مباشرة من المطعم بنفسك.' 
-                    : 'Freshly prepared meals ready for self-pickup at the restaurant counter.'}
+                    ? 'اطلب عبر التطبيق، احصل فوراً على فاتورة الشراء، وادفع كاش أو بالبطاقة مباشرة عند استلام طلبك من المطعم.' 
+                    : 'Order in the app, get your purchase invoice immediately, and pay cash or card directly at the restaurant.'}
                 </p>
               </div>
 
@@ -238,12 +238,12 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                     </div>
                     <div>
                       <h5 className="font-bold text-[#0F172A]">
-                        {isArabic ? 'تصلك تذكرة استلام رقمية (كود QR)' : 'Instant Digital Pass (QR Code)'}
+                        {isArabic ? 'تصلك فاتورة الشراء فوراً' : 'Instant Purchase Invoice'}
                       </h5>
                       <p className="text-[#64748B] text-[11px] mt-0.5">
                         {isArabic 
-                          ? 'يظهر لك كود QR ورمز تذكرة فوري (مثل RAK-9281-WA) مع مؤقت عد تنازلي لموعد الاستلام.' 
-                          : 'Get a scannable digital pass with pickup window countdown timer.'}
+                          ? 'تظهر لك فاتورة شراء رسمية تحتوي على تفاصيل الطلب، السعر، وقت الطلب، رقم المطعم، ورقم استلام من 4 أرقام.' 
+                          : 'Receive an official purchase invoice with order details, price, time, store phone, and a 4-digit pickup code.'}
                       </p>
                     </div>
                   </div>
@@ -254,12 +254,12 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                     </div>
                     <div>
                       <h5 className="font-bold text-[#0F172A]">
-                        {isArabic ? 'التوجه للمطعم والاستلام' : 'Pick Up at Counter'}
+                        {isArabic ? 'الاستلام والدفع مباشرة في المطعم' : 'Collect & Pay at the Restaurant'}
                       </h5>
                       <p className="text-[#64748B] text-[11px] mt-0.5">
                         {isArabic 
-                          ? 'توجه إلى كاونتر المطعم أو الفندق، أظهر الشاشة للموظف واستلم وجبتك الساخنة والطازجة!' 
-                          : 'Head to the counter, show the QR code to staff, and enjoy your gourmet meal!'}
+                          ? 'أبرز صورة الفاتورة لصاحب المطعم، ادفع كاش أو بالبطاقة مباشرة لديه، واستلم طلبك طازجاً!' 
+                          : 'Show your invoice at the counter, pay cash or card directly at the restaurant, and collect your meal!'}
                       </p>
                     </div>
                   </div>

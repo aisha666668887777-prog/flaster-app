@@ -2,14 +2,16 @@ import React, { useState, useEffect } from 'react';
 import {
   Mail,
   User,
+  Phone,
   Sparkles,
   X,
-  ArrowRight,
   CheckCircle2,
-  Gift,
   Clock,
   RefreshCw,
   Lock,
+  AlertTriangle,
+  ShieldCheck,
+  KeyRound,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { doc, setDoc } from 'firebase/firestore';
@@ -17,12 +19,32 @@ import { Language, CustomerProfile } from '../types';
 import { signInWithGoogle } from '../firebase/auth';
 import { auth, db } from '../firebase/config';
 
+export interface MagicLinkVerifiedPayload {
+  email: string;
+  phone: string;
+  verifiedAt: string;
+  verificationProof: string;
+}
+
 interface CustomerAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
   lang: Language;
   onAuthSuccess: (profile: CustomerProfile, bonusAwarded: boolean) => void;
   initialProfile?: CustomerProfile | null;
+  requireVerificationNotice?: boolean;
+  magicLinkVerifiedResult?: MagicLinkVerifiedPayload | null;
+  onClearMagicLinkResult?: () => void;
+}
+
+interface VerificationConfigInfo {
+  emailConfigured: boolean;
+  emailProvider: 'Resend' | 'SMTP' | 'unconfigured' | 'resend' | 'smtp' | 'none';
+  domainVerified: boolean;
+  isTestSenderOnly: boolean;
+  missingForEmail: string[];
+  codeTtlMinutes: number;
+  maxAttemptsPerHour: number;
 }
 
 export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
@@ -31,87 +53,142 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   lang,
   onAuthSuccess,
   initialProfile,
+  requireVerificationNotice = false,
+  magicLinkVerifiedResult = null,
+  onClearMagicLinkResult,
 }) => {
   const isArabic = lang === 'ar';
 
-  const [step, setStep] = useState<'phone' | 'otp' | 'profile' | 'welcome'>('phone');
+  const [step, setStep] = useState<'input' | 'email_code' | 'profile' | 'welcome'>('input');
+
+  // Required Email & Phone (phone is required, stored, and explicitly marked as "not verified")
+  const [emailInput, setEmailInput] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [otpCode, setOtpCode] = useState(['', '', '', '', '', '']);
-  const [generatedDemoOtp, setGeneratedDemoOtp] = useState('');
-  const [sentViaMetaCloud, setSentViaMetaCloud] = useState(false);
-  const [isOtpVerified, setIsOtpVerified] = useState(false);
-  const [countdown, setCountdown] = useState(60);
-  const [canResend, setCanResend] = useState(false);
+  const [normalizedPhone, setNormalizedPhone] = useState('');
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [expiresAtIso, setExpiresAtIso] = useState<string | null>(null);
+
+  // Verified state (never trusted from UI alone; carries server-issued verificationProof or Firebase Google Auth)
+  const [verifiedMethod, setVerifiedMethod] = useState<'email' | 'google' | null>(null);
+  const [verifiedAtIso, setVerifiedAtIso] = useState<string | null>(null);
+  const [verificationProof, setVerificationProof] = useState<string | undefined>(undefined);
+
+  // Profile fields
   const [fullName, setFullName] = useState('');
-  const [emailAddress, setEmailAddress] = useState('');
+  const [verifiedEmailAddress, setVerifiedEmailAddress] = useState('');
+
+  // Server config readiness & UI state
+  const [configInfo, setConfigInfo] = useState<VerificationConfigInfo | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  const [whatsappSent, setWhatsappSent] = useState(false);
-  const [whatsappUrl, setWhatsappUrl] = useState('');
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialProfile) {
-      setFullName(initialProfile.name);
-      setEmailAddress(initialProfile.email);
-      setPhoneNumber(initialProfile.phone.replace('+971', '').trim());
+      setFullName(initialProfile.name || '');
+      setVerifiedEmailAddress(initialProfile.email || '');
+      setEmailInput(initialProfile.email || '');
+      setPhoneNumber((initialProfile.phone || '').replace(/^\+?971/, '').trim());
     }
   }, [initialProfile]);
 
+  // If App.tsx verified a magic link on load, transition directly to verified profile step
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    if (step === 'otp' && countdown > 0) {
-      timer = setTimeout(() => setCountdown((c) => c - 1), 1000);
-    } else if (countdown === 0) {
-      setCanResend(true);
-    }
-    return () => clearTimeout(timer);
-  }, [step, countdown]);
+    if (!isOpen || !magicLinkVerifiedResult) return;
+    setVerifiedMethod('email');
+    setVerifiedEmailAddress(magicLinkVerifiedResult.email);
+    setEmailInput(magicLinkVerifiedResult.email);
+    setNormalizedPhone(magicLinkVerifiedResult.phone);
+    setPhoneNumber(magicLinkVerifiedResult.phone.replace(/^\+?971/, '').trim());
+    setVerifiedAtIso(magicLinkVerifiedResult.verifiedAt);
+    setVerificationProof(magicLinkVerifiedResult.verificationProof);
+    setErrorMsg(null);
+    setStep('profile');
+    onClearMagicLinkResult?.();
+  }, [isOpen, magicLinkVerifiedResult, onClearMagicLinkResult]);
 
+  // Load non-secret server readiness flags when modal opens (never pretend email works when unconfigured)
   useEffect(() => {
     if (!isOpen) return;
+    let cancelled = false;
+    fetch('/api/auth/verification-config-status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!cancelled && data?.success && data.config) {
+          setConfigInfo({
+            emailConfigured: Boolean(data.config.emailConfigured),
+            emailProvider: data.config.emailProvider || 'none',
+            domainVerified: data.config.domainVerified !== false,
+            isTestSenderOnly: Boolean(data.config.isTestSenderOnly),
+            missingForEmail: Array.isArray(data.config.missingForEmail) ? data.config.missingForEmail : [],
+            codeTtlMinutes: Number(data.config.codeTtlMinutes) || 10,
+            maxAttemptsPerHour: Number(data.config.maxAttemptsPerHour) || 5,
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore transient network check error until submit
+      });
+
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('keydown', handleEsc);
+    };
   }, [isOpen, onClose]);
 
-  const formatE164Phone = (raw: string): string => {
-    const digits = raw.replace(/\D/g, '').replace(/^0+/, '');
-    return `+971${digits || '504116994'}`;
+  const formatPhoneE164 = (raw: string): string => {
+    const digits = raw.replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('00')) return `+${digits.slice(2)}`;
+    if (digits.startsWith('971')) return `+${digits}`;
+    if (digits.startsWith('0') && digits.length === 10) return `+971${digits.slice(1)}`;
+    if (digits.length === 9 && digits.startsWith('5')) return `+971${digits}`;
+    return `+${digits}`;
+  };
+
+  const isPhoneValid = (raw: string): boolean => {
+    const digits = raw.replace(/\D/g, '');
+    return digits.length >= 7 && digits.length <= 15;
   };
 
   const handleGoogleSignIn = async () => {
     setIsLoading(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
       const user = await signInWithGoogle();
-      const profile: CustomerProfile = {
-        id: user.uid,
-        name: user.displayName || user.email?.split('@')[0] || (isArabic ? 'عميل فلاستر' : 'Flaster Customer'),
-        phone: user.phone || '+971504116994',
-        email: user.email || '',
-        savedAddresses: initialProfile?.savedAddresses || [
-          {
-            id: 'addr-home-default',
-            label: isArabic ? 'البيت' : 'Home',
-            type: 'home',
-            street: isArabic ? 'شارع الشيخ راشد' : 'Sheikh Rashid Street',
-            buildingOrVilla: isArabic ? 'فيلا 14' : 'Villa 14',
-            city: isArabic ? 'رأس الخيمة' : 'Ras Al Khaimah',
-            isDefault: true,
-          },
-        ],
-        loyaltyPoints: initialProfile?.loyaltyPoints || 90,
-        welcomeBonusClaimed: false,
-        completedOrdersCount: initialProfile?.completedOrdersCount || 0,
-        joinedAt: initialProfile?.joinedAt || new Date().toISOString(),
-      };
+      const nowIso = new Date().toISOString();
+      const existingPhone = user.phone || initialProfile?.phone || formatPhoneE164(phoneNumber);
+      const displayName =
+        user.displayName || user.email?.split('@')[0] || (isArabic ? 'عميل فلاستر' : 'Flaster Customer');
 
-      onAuthSuccess(profile, false);
+      setVerifiedMethod('google');
+      setVerifiedEmailAddress(user.email || '');
+      setEmailInput(user.email || '');
+      setFullName(displayName);
+      setVerifiedAtIso(nowIso);
+
+      // Phone number is required! If missing, ask the customer to enter it in the profile step
+      if (!existingPhone || !isPhoneValid(existingPhone)) {
+        setIsLoading(false);
+        setStep('profile');
+        return;
+      }
+
+      const formattedPhone = formatPhoneE164(existingPhone);
+      setNormalizedPhone(formattedPhone);
+      await completeAuth(0, {
+        verifiedEmail: user.email || '',
+        phone: formattedPhone,
+        name: displayName,
+        method: 'google',
+        verifiedAt: nowIso,
+      });
       setIsLoading(false);
-      onClose();
     } catch (err: unknown) {
       setIsLoading(false);
       setErrorMsg(
@@ -120,141 +197,157 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
   };
 
-  const handleSendOtp = async (e: React.FormEvent) => {
+  const handleStartEmailVerification = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPhone = phoneNumber.replace(/[^0-9]/g, '').replace(/^0+/, '');
-    if (cleanPhone.length < 7) {
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrorMsg(isArabic ? 'يرجى إدخال بريد إلكتروني صحيح' : 'Please enter a valid email address');
+      return;
+    }
+    if (!isPhoneValid(phoneNumber)) {
       setErrorMsg(
         isArabic
-          ? 'يرجى إدخال رقم هاتف إماراتي صحيح (مثال: 50 123 4567)'
-          : 'Please enter a valid UAE phone number (e.g. 50 123 4567)'
+          ? 'رقم الهاتف مطلوب للتواصل عند الطلب (مثال: 50 123 4567)'
+          : 'A valid mobile phone number is required (e.g. 50 123 4567)'
       );
       return;
     }
+
     setErrorMsg(null);
+    setInfoMsg(null);
     setIsLoading(true);
-    setIsOtpVerified(false);
-
-    const e164 = formatE164Phone(phoneNumber);
-
     try {
-      const res = await fetch('/api/auth/send-whatsapp-otp', {
+      const res = await fetch('/api/auth/email-verify/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: e164 }),
+        body: JSON.stringify({
+          email: cleanEmail,
+          phone: phoneNumber.trim(),
+        }),
       });
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        throw new Error(data.error || (isArabic ? 'تعذر إرسال رمز التحقق' : 'Failed to send verification code'));
+        if (data.notConfigured || data.domainNotVerified) {
+          setConfigInfo((prev) => ({
+            emailConfigured: false,
+            emailProvider: 'none',
+            domainVerified: false,
+            isTestSenderOnly: false,
+            missingForEmail: Array.isArray(data.missingVars) ? data.missingVars : prev?.missingForEmail || [],
+            codeTtlMinutes: 10,
+            maxAttemptsPerHour: 5,
+          }));
+        }
+        throw new Error(
+          data.error ||
+            (isArabic
+              ? 'تعذر إرسال رسالة التحقق حالياً.'
+              : 'Unable to send verification email right now.')
+        );
       }
 
-      const isMetaLive = Boolean(data.sentViaMetaCloud);
-      setSentViaMetaCloud(isMetaLive);
-
-      if (!isMetaLive && typeof data.code === 'string' && data.code.length === 6) {
-        setGeneratedDemoOtp(data.code);
-        setOtpCode(data.code.split(''));
-      } else {
-        setGeneratedDemoOtp('');
-        setOtpCode(['', '', '', '', '', '']);
-      }
-
-      setWhatsappSent(true);
-      setWhatsappUrl(data.directWhatsAppUrl || `https://wa.me/971504116994`);
-      setIsLoading(false);
-      setStep('otp');
-      setCountdown(60);
-      setCanResend(false);
+      setVerifiedEmailAddress(cleanEmail);
+      setNormalizedPhone(data.phone || formatPhoneE164(phoneNumber));
+      setExpiresAtIso(data.expiresAt || null);
+      setEmailOtpCode('');
+      setStep('email_code');
     } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to send verification email');
+    } finally {
       setIsLoading(false);
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isArabic
-            ? 'تعذر الاتصال بالخادم لإرسال رمز التحقق، يرجى المحاولة مرة أخرى.'
-            : 'Unable to contact server to send verification code.'
-      );
     }
   };
 
-  const handleVerifyOtp = async (e: React.FormEvent) => {
+  const handleConfirmEmailCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    const entered = otpCode.join('').trim();
-    if (entered.length < 6) {
-      setErrorMsg(
-        isArabic
-          ? 'يرجى إدخال رمز التحقق المكون من 6 أرقام والمستلم عبر واتساب'
-          : 'Please enter the 6-digit WhatsApp verification code'
-      );
+    const cleanCode = emailOtpCode.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      setErrorMsg(isArabic ? 'يرجى إدخال الرمز المكون من 6 أرقام' : 'Please enter the 6-digit code');
       return;
     }
 
-    setIsLoading(true);
     setErrorMsg(null);
-
-    const e164 = formatE164Phone(phoneNumber);
-
+    setIsLoading(true);
     try {
-      const res = await fetch('/api/auth/verify-whatsapp-otp', {
+      const res = await fetch('/api/auth/email-verify/confirm', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: e164, code: entered }),
+        body: JSON.stringify({
+          email: verifiedEmailAddress || emailInput.trim().toLowerCase(),
+          code: cleanCode,
+        }),
       });
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        throw new Error(data.error || (isArabic ? 'رمز التحقق غير صحيح، يرجى المحاولة مرة أخرى' : 'Invalid code'));
+        throw new Error(data.error || (isArabic ? 'رمز التحقق غير صحيح' : 'Invalid verification code'));
       }
 
-      setIsOtpVerified(true);
-      setIsLoading(false);
-      if (initialProfile?.name) {
-        await completeAuth(0);
+      const finalEmail = data.verifiedEmail || verifiedEmailAddress || emailInput.trim().toLowerCase();
+      const finalPhone = data.phone || normalizedPhone || formatPhoneE164(phoneNumber);
+      const verifiedAt = data.verifiedAt || new Date().toISOString();
+
+      setVerifiedMethod('email');
+      setVerifiedEmailAddress(finalEmail);
+      setNormalizedPhone(finalPhone);
+      setVerifiedAtIso(verifiedAt);
+      setVerificationProof(typeof data.verificationProof === 'string' ? data.verificationProof : undefined);
+
+      if (initialProfile?.name && finalPhone) {
+        await completeAuth(0, {
+          verifiedEmail: finalEmail,
+          phone: finalPhone,
+          name: initialProfile.name,
+          method: 'email',
+          proof: data.verificationProof,
+          verifiedAt,
+        });
       } else {
         setStep('profile');
       }
     } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Verification failed');
+    } finally {
       setIsLoading(false);
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : isArabic
-            ? 'فشل التحقق من الرمز، يرجى التأكد من الرمز المستلم في واتساب'
-            : 'WhatsApp verification failed, please check the code'
-      );
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOtpVerified) {
+    if (!verifiedMethod) {
       setErrorMsg(
-        isArabic
-          ? 'يجب التحقق من رقم الهاتف عبر رمز OTP أولاً'
-          : 'Phone OTP verification is required first'
+        isArabic ? 'يجب توثيق البريد الإلكتروني أولاً' : 'Email verification is required first'
       );
       return;
     }
-
     if (!fullName.trim()) {
       setErrorMsg(isArabic ? 'يرجى كتابة الاسم الكريم' : 'Please enter your full name');
+      return;
+    }
+
+    const effectivePhone = normalizedPhone || formatPhoneE164(phoneNumber);
+    if (!effectivePhone || !isPhoneValid(effectivePhone)) {
+      setErrorMsg(
+        isArabic
+          ? 'رقم الهاتف مطلوب لحفظ الحساب وإتمام الطلبات'
+          : 'Mobile phone number is required to save your account and place orders'
+      );
       return;
     }
 
     setIsLoading(true);
     setErrorMsg(null);
 
-    const e164Phone = formatE164Phone(phoneNumber);
+    const customerKey = verifiedEmailAddress.trim().toLowerCase() || effectivePhone;
     let pointsAwardedNow = 0;
 
-    // Register verified phone with server loyalty engine (0 points at signup; 500 unlocked after 1st completed order)
     try {
       const res = await fetch('/api/loyalty/register-bonus', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          customerId: e164Phone,
+          customerId: customerKey,
           customerName: fullName.trim(),
         }),
       });
@@ -262,8 +355,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       if (data.success && typeof data.pointsAwarded === 'number') {
         pointsAwardedNow = data.pointsAwarded;
       }
-    } catch (err) {
-      console.warn('[Loyalty] Register bonus check deferred:', err instanceof Error ? err.message : err);
+    } catch {
       pointsAwardedNow = 0;
     }
 
@@ -272,8 +364,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
     try {
       confetti({
-        particleCount: 90,
-        spread: 80,
+        particleCount: 80,
+        spread: 75,
         origin: { y: 0.55 },
         colors: ['#F59E0B', '#DC2626', '#059669', '#FFD700'],
       });
@@ -282,20 +374,42 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
 
     setTimeout(() => {
-      completeAuth(pointsAwardedNow, e164Phone);
-    }, 2200);
+      void completeAuth(pointsAwardedNow, {
+        verifiedEmail: verifiedEmailAddress.trim().toLowerCase(),
+        phone: effectivePhone,
+        name: fullName.trim(),
+        method: verifiedMethod,
+        proof: verificationProof,
+        verifiedAt: verifiedAtIso || new Date().toISOString(),
+      });
+    }, 1500);
   };
 
-  const completeAuth = async (pointsAwardedNow: number, verifiedPhoneId?: string) => {
-    const e164Phone = verifiedPhoneId || formatE164Phone(phoneNumber);
-    const uid = auth.currentUser?.uid || e164Phone;
+  const completeAuth = async (
+    pointsAwardedNow: number,
+    opts: {
+      verifiedEmail: string;
+      phone: string;
+      name: string;
+      method: 'email' | 'google';
+      proof?: string;
+      verifiedAt: string;
+    }
+  ) => {
+    const uid = auth.currentUser?.uid || opts.verifiedEmail || opts.phone;
     const nowIso = new Date().toISOString();
 
     const profile: CustomerProfile = {
       id: uid,
-      name: fullName.trim() || (isArabic ? 'عميل فلاستر' : 'Flaster Customer'),
-      phone: e164Phone,
-      email: emailAddress.trim() || '',
+      name: opts.name || initialProfile?.name || (isArabic ? 'عميل فلاستر' : 'Flaster Customer'),
+      phone: opts.phone,
+      email: opts.verifiedEmail,
+      // Explicitly marked as NOT verified since we verify via Email / Google (no SMS/WhatsApp OTP)
+      phoneVerified: false,
+      emailVerified: true,
+      emailVerifiedAt: opts.verifiedAt,
+      verificationMethod: opts.method,
+      verificationProof: opts.proof || verificationProof,
       savedAddresses: initialProfile?.savedAddresses || [
         {
           id: 'addr-home-default',
@@ -307,7 +421,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           isDefault: true,
         },
       ],
-      // 90 welcome points awarded upon signup
       loyaltyPoints: (initialProfile?.loyaltyPoints || 90) + pointsAwardedNow,
       welcomeBonusClaimed: false,
       completedOrdersCount: initialProfile?.completedOrdersCount || 0,
@@ -322,10 +435,10 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
             uid: auth.currentUser.uid,
             name: profile.name.slice(0, 120),
             phone: profile.phone.slice(0, 32),
+            phoneVerified: false,
             email: profile.email.slice(0, 200),
-            loyaltyPoints: profile.loyaltyPoints,
-            welcomeBonusClaimed: false,
-            completedOrdersCount: profile.completedOrdersCount || 0,
+            emailVerified: true,
+            emailVerifiedAt: opts.verifiedAt,
             savedAddresses: profile.savedAddresses.slice(0, 10),
             createdAt: profile.joinedAt,
             updatedAt: nowIso,
@@ -333,7 +446,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           { merge: true }
         );
       } catch {
-        // Handled gracefully if rules require additional token claims
+        // Non-fatal; profile still stored locally and verified via HMAC proof
       }
     }
 
@@ -352,83 +465,126 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
         className="relative w-full max-w-md bg-white rounded-2xl shadow-elevation-4 border border-[#EAE4DC] overflow-hidden animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Invisible reCAPTCHA container for Firebase Phone Auth */}
-        <div id="flaster-recaptcha-container" />
-
         {/* Top Header Banner */}
         <div className="bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#B45309] p-6 text-white text-center relative overflow-hidden">
           <div className="absolute -top-12 -end-12 w-36 h-36 bg-amber-400/20 rounded-full blur-2xl pointer-events-none" />
 
           <button
             onClick={onClose}
-            className="absolute top-4 end-4 w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition-colors"
+            aria-label={isArabic ? 'إغلاق' : 'Close'}
+            className="absolute top-4 end-4 w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
 
           <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center mb-3 shadow-lg">
-            <Gift className="w-7 h-7 text-amber-300 animate-bounce" />
+            {verifiedMethod ? (
+              <ShieldCheck className="w-7 h-7 text-emerald-300" />
+            ) : (
+              <Mail className="w-7 h-7 text-amber-200" />
+            )}
           </div>
 
           <h3 className="font-headline font-extrabold text-xl text-white">
             {step === 'welcome'
               ? isArabic
-                ? 'مبروك! تم توثيق حسابك في فلاستر'
-                : 'Welcome to Flaster!'
+                ? 'تم توثيق بريدك بنجاح!'
+                : 'Email Verified!'
               : isArabic
-                ? 'تسجيل الدخول عبر رمز التحقق OTP'
-                : 'Phone OTP Sign In & Rewards'}
+                ? 'تسجيل وتوثيق الحساب بالبريد الإلكتروني'
+                : 'Verify Your Account by Email'}
           </h3>
 
-          <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/25 border border-amber-300/50 text-[11px] font-bold text-amber-200">
+          <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/25 border border-amber-300/50 text-[11px] font-bold text-amber-100">
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
             <span>
               {isArabic
-                ? 'أهلاً بك في فلاستر! ستحصل على نقاط ترحيبية تُحفظ تلقائياً في حسابك'
-                : 'Welcome to Flaster! Receive welcome loyalty points saved to your account'}
+                ? 'رمز من 6 أرقام أو رابط فوري — صالح 10 دقائق'
+                : '6-digit code or one-click magic link — valid 10 min'}
             </span>
           </div>
         </div>
 
         {/* Modal Body */}
         <div className="p-6 space-y-4">
+          {requireVerificationNotice && step === 'input' && (
+            <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 font-semibold flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                {isArabic
+                  ? 'يرجى توثيق بريدك الإلكتروني وإدخال رقم هاتفك أولاً لتتمكن من إتمام طلبك.'
+                  : 'Please verify your email address and provide your phone number before placing an order.'}
+              </span>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 font-semibold animate-in fade-in">
               {errorMsg}
             </div>
           )}
 
-          {/* STEP 1: Phone Number & Google Sign-In */}
-          {step === 'phone' && (
+          {infoMsg && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold animate-in fade-in">
+              {infoMsg}
+            </div>
+          )}
+
+          {/* STEP 1: Enter Email + Required Phone Number */}
+          {step === 'input' && (
             <div className="space-y-4 text-xs">
-              {/* Google 1-Click Fast Sign-In */}
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={isLoading}
-                className="w-full py-3 px-4 rounded-xl border-2 border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-headline font-bold text-xs flex items-center justify-center gap-2.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                </svg>
-                <span>{isArabic ? 'الدخول السريع بنقرة واحدة عبر Google ⚡' : 'One-Click Instant Login with Google'}</span>
-              </button>
+              {configInfo && (!configInfo.emailConfigured || !configInfo.domainVerified || configInfo.isTestSenderOnly) && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5 text-xs">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>
+                      {isArabic
+                        ? 'خدمة إرسال البريد الإلكتروني غير مُعدّة بعد'
+                        : 'Email delivery is not configured yet'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-amber-900">
+                    {configInfo.isTestSenderOnly
+                      ? isArabic
+                        ? 'مرسل Resend التجريبي لا يرسل إلى بريد العملاء بعد. يمكنك المتابعة فوراً عبر حساب Google أدناه دون فقدان طلبك.'
+                        : 'Email delivery is not configured yet for general customers (test sender only). You can verify instantly for free with Google Sign-In below without losing your order.'
+                      : isArabic
+                        ? 'لم يكتمل توثيق نطاق الإرسال أو ضبط البريد على الخادم بعد. يمكنك التوثيق الفوري مجاناً عبر حساب Google أدناه دون فقدان طلبك.'
+                        : 'Email delivery is not configured yet (sender domain not verified or SMTP not set). You can verify instantly for free with Google Sign-In below without losing your order.'}
+                  </p>
+                </div>
+              )}
 
-              <div className="flex items-center gap-3 my-1">
-                <div className="flex-1 h-px bg-slate-200" />
-                <span className="text-[11px] text-slate-400 font-bold">{isArabic ? 'أو برقم الهاتف والواتساب' : 'OR with Phone & WhatsApp'}</span>
-                <div className="flex-1 h-px bg-slate-200" />
-              </div>
-
-              <form onSubmit={handleSendOtp} className="space-y-3">
+              <form onSubmit={handleStartEmailVerification} className="space-y-3">
                 <div>
                   <label className="block font-bold text-[#0F172A] mb-1.5 text-xs">
-                    {isArabic ? 'رقم الهاتف المتحرك (دولة الإمارات):' : 'UAE Mobile Number:'}
+                    {isArabic ? 'البريد الإلكتروني (مطلوب للتوثيق):' : 'Email Address (Required for verification):'}
                   </label>
-                  <div className="flex items-center border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#16A34A] bg-[#FAF8F5] transition-all">
+                  <div className="relative">
+                    <input
+                      type="email"
+                      required
+                      autoFocus
+                      dir="ltr"
+                      placeholder="name@example.com"
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      className="w-full h-11 ps-9 pe-3 bg-[#FAF8F5] border border-[#CBD5E1] rounded-xl text-xs text-[#0F172A] focus:outline-none focus:border-[#991B1B]"
+                    />
+                    <Mail className="w-4 h-4 text-slate-400 absolute start-3 top-3.5" />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="font-bold text-[#0F172A] text-xs">
+                      {isArabic ? 'رقم الهاتف المتحرك (مطلوب):' : 'Mobile Phone Number (Required):'}
+                    </label>
+                    <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
+                      {isArabic ? 'غير موثّق' : 'Stored as Not Verified'}
+                    </span>
+                  </div>
+                  <div className="flex items-center border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#991B1B] bg-[#FAF8F5] transition-all">
                     <div className="flex items-center gap-1.5 px-3 py-2.5 bg-slate-100 border-e border-[#CBD5E1] text-[#0F172A] font-metric font-bold text-xs select-none">
                       <span>🇦🇪</span>
                       <span>+971</span>
@@ -436,226 +592,199 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                     <input
                       type="tel"
                       required
-                      autoFocus
+                      dir="ltr"
                       placeholder="50 123 4567"
                       value={phoneNumber}
                       onChange={(e) => setPhoneNumber(e.target.value)}
                       className="flex-1 px-3 py-2.5 bg-transparent text-sm font-metric text-[#0F172A] focus:outline-none placeholder:text-slate-400"
                     />
                   </div>
-                </div>
-
-                <div className="pt-1">
-                  <button
-                    type="submit"
-                    disabled={isLoading}
-                    className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#16A34A] to-[#15803D] hover:from-[#15803D] hover:to-[#166534] text-white font-headline font-bold text-xs flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer"
-                  >
-                    {isLoading ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <>
-                        <span>💬</span>
-                        <span>{isArabic ? 'إرسال رمز التحقق عبر واتساب' : 'Send WhatsApp Verification Code'}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              </form>
-            </div>
-          )}
-
-          {/* STEP 2: OTP Verification */}
-          {step === 'otp' && (
-            <form onSubmit={handleVerifyOtp} className="space-y-4 text-xs text-center">
-              <div>
-                <span className="text-xs text-[#64748B] block">
-                  {isArabic ? 'تم إرسال رمز التحقق الرسمي عبر واتساب إلى الرقم:' : 'Official verification code sent via WhatsApp to:'}
-                </span>
-                <strong className="font-metric text-sm text-[#0F172A] block mt-0.5" dir="ltr">
-                  {formatE164Phone(phoneNumber)}
-                </strong>
-              </div>
-
-              {/* 6-Digit OTP Input */}
-              <div className="flex justify-center gap-2 my-2" dir="ltr">
-                {otpCode.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    type="text"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => {
-                      const val = e.target.value.slice(-1);
-                      const updated = [...otpCode];
-                      updated[idx] = val;
-                      setOtpCode(updated);
-                    }}
-                    className="w-10 h-12 text-center font-metric text-lg font-bold bg-[#FAF8F5] border-2 border-emerald-400 rounded-xl focus:border-[#16A34A] focus:outline-none text-[#0F172A] shadow-inner"
-                  />
-                ))}
-              </div>
-
-              {/* Direct WhatsApp Open Link & Preview Helper (hidden when live Meta WhatsApp API sent the code) */}
-              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-950 text-xs flex flex-col sm:flex-row items-center justify-between gap-2 text-start">
-                <div>
-                  <span className="font-bold block text-emerald-900">
-                    {sentViaMetaCloud
-                      ? isArabic
-                        ? 'تم إرسال الرمز إلى تطبيق واتساب الخاص بك'
-                        : 'Code sent to your WhatsApp'
-                      : isArabic
-                        ? 'وضع المعاينة التجريبي (واتساب غير مربوط بمفتاح حي):'
-                        : 'Preview Mode (Meta Cloud API unconfigured):'}
-                  </span>
-                  {!sentViaMetaCloud && generatedDemoOtp && (
-                    <span className="text-[11px] text-emerald-800">
-                      {isArabic
-                        ? `رمز المعاينة هو: ${generatedDemoOtp}`
-                        : `Preview code: ${generatedDemoOtp}`}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {whatsappUrl && (
-                    <a
-                      href={whatsappUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded-lg bg-[#16A34A] hover:bg-[#15803D] text-white text-[11px] font-bold flex items-center gap-1 shadow-sm"
-                    >
-                      <span>💬</span>
-                      <span>{isArabic ? 'فتح واتساب' : 'Open WhatsApp'}</span>
-                    </a>
-                  )}
-                  {!sentViaMetaCloud && generatedDemoOtp && (
-                    <button
-                      type="button"
-                      onClick={() => setOtpCode(generatedDemoOtp.split(''))}
-                      className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold"
-                    >
-                      {isArabic ? 'تعبئة الرمز' : 'Auto Fill'}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Resend Timer */}
-              <div className="text-[11px] text-[#64748B] flex items-center justify-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                {canResend ? (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      setCountdown(60);
-                      setCanResend(false);
-                      const e164 = formatE164Phone(phoneNumber);
-                      try {
-                        const res = await fetch('/api/auth/send-whatsapp-otp', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ phone: e164 }),
-                        });
-                        const data = await res.json();
-                        setSentViaMetaCloud(Boolean(data.sentViaMetaCloud));
-                        if (!data.sentViaMetaCloud && data.code) {
-                          setGeneratedDemoOtp(data.code);
-                        } else {
-                          setGeneratedDemoOtp('');
-                        }
-                      } catch {
-                        setErrorMsg(isArabic ? 'تعذر إعادة إرسال الرمز' : 'Failed to resend code');
-                      }
-                    }}
-                    className="text-[#16A34A] font-bold hover:underline cursor-pointer"
-                  >
-                    {isArabic ? 'إعادة إرسال الرمز عبر واتساب الآن' : 'Resend WhatsApp Code Now'}
-                  </button>
-                ) : (
-                  <span>
+                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
                     {isArabic
-                      ? `إعادة الإرسال بعد ${countdown} ثانية`
-                      : `Resend in ${countdown}s`}
-                  </span>
-                )}
-              </div>
+                      ? 'يُستخدم رقمك لتسليم الطلب فقط ويُحفظ بحالة «غير موثّق». التوثيق يتم عبر البريد الإلكتروني.'
+                      : 'Used for order pickup/delivery contact and stored as "not verified". Your identity is verified via email.'}
+                  </p>
+                </div>
 
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setStep('phone')}
-                  className="flex-1 py-2.5 rounded-xl border border-[#CBD5E1] text-[#64748B] font-bold text-xs hover:bg-slate-50"
-                >
-                  {isArabic ? 'تغيير الرقم' : 'Back'}
-                </button>
                 <button
                   type="submit"
                   disabled={isLoading}
-                  className="flex-2 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#16A34A] to-[#15803D] hover:from-[#15803D] hover:to-[#166534] text-white font-headline font-bold text-xs flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 active:scale-95 cursor-pointer"
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-[#991B1B] to-[#B45309] hover:from-[#7F1D1D] hover:to-[#92400E] text-white font-headline font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer disabled:opacity-50"
                 >
                   {isLoading ? (
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                  ) : isArabic ? (
-                    'تأكيد ودخول فوري 🚀'
                   ) : (
-                    'Confirm & Enter Now 🚀'
+                    <>
+                      <Mail className="w-4 h-4" />
+                      <span>
+                        {isArabic
+                          ? 'إرسال رمز التحقق والرابط السريع'
+                          : 'Send 6-Digit Code & Magic Link'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              <div className="flex items-center gap-3 my-1">
+                <div className="flex-1 h-px bg-slate-200" />
+                <span className="text-[11px] text-slate-400 font-bold">
+                  {isArabic ? 'أو الدخول المجاني ببريد Google الموثّق' : 'OR Free Verified Google Sign-In'}
+                </span>
+                <div className="flex-1 h-px bg-slate-200" />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={isLoading}
+                className="w-full py-2.5 px-4 rounded-xl border-2 border-slate-200 hover:border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-headline font-bold text-xs flex items-center justify-center gap-2.5 shadow-xs active:scale-95 transition-all cursor-pointer"
+              >
+                <svg className="w-4 h-4" viewBox="0 0 24 24">
+                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                </svg>
+                <span>{isArabic ? 'المتابعة عبر حساب Google' : 'Continue with Google'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* STEP 2: Enter 6-Digit Email Code (or click Magic Link in inbox) */}
+          {step === 'email_code' && (
+            <form onSubmit={handleConfirmEmailCode} className="space-y-4 text-xs">
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-center space-y-1.5">
+                <span className="text-slate-600 block">
+                  {isArabic
+                    ? 'أرسلنا رمزاً من 6 أرقام ورابط توثيق فوري إلى:'
+                    : 'We sent a 6-digit code and a one-click magic link to:'}
+                </span>
+                <strong className="font-metric text-sm text-slate-900 block" dir="ltr">
+                  {verifiedEmailAddress || emailInput}
+                </strong>
+                <div className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
+                  <Clock className="w-3 h-3" />
+                  <span>
+                    {expiresAtIso
+                      ? isArabic
+                        ? 'صالح لمدة 10 دقائق • استخدام واحد فقط'
+                        : 'Valid for 10 minutes • Single use only'
+                      : isArabic
+                        ? 'صالح 10 دقائق (استخدام واحد)'
+                        : 'Valid 10 minutes (single use)'}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-bold text-[#0F172A] mb-1.5 text-center">
+                  {isArabic
+                    ? 'أدخل الرمز هنا (أو اضغط الرابط داخل رسالتك):'
+                    : 'Enter the 6-digit code (or click the link in your email):'}
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  dir="ltr"
+                  placeholder="123456"
+                  value={emailOtpCode}
+                  onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="w-full h-12 text-center font-metric text-xl tracking-[0.4em] font-bold bg-[#FAF8F5] border-2 border-slate-300 rounded-xl focus:border-[#991B1B] focus:outline-none text-[#0F172A]"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep('input');
+                    setErrorMsg(null);
+                  }}
+                  className="flex-1 py-2.5 rounded-xl border border-[#CBD5E1] text-[#64748B] font-bold text-xs hover:bg-slate-50 cursor-pointer"
+                >
+                  {isArabic ? 'تغيير البريد' : 'Change Email'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoading || emailOtpCode.length !== 6}
+                  className="flex-2 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-headline font-bold text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {isLoading ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <>
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{isArabic ? 'تأكيد الرمز' : 'Verify Code'}</span>
+                    </>
                   )}
                 </button>
               </div>
             </form>
           )}
 
-          {/* STEP 3: Complete Name & Email Profile */}
+          {/* STEP 3: Complete Profile after Verified Email */}
           {step === 'profile' && (
             <form onSubmit={handleSaveProfile} className="space-y-4 text-xs">
-              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-950 space-y-1">
-                <span className="font-bold flex items-center gap-1.5 text-xs text-emerald-900">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  {isArabic ? 'تم توثيق رقم هاتفك بنجاح!' : 'Phone verified via OTP!'}
-                </span>
-                <p className="text-[11px] text-emerald-800">
-                  {isArabic
-                    ? 'أكمل ملفك الشخصي لتفعيل حسابك والبدء في حفظ وجمع نقاط المكافآت!'
-                    : 'Complete your profile to activate your account and start saving reward points!'}
+              <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-950 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold flex items-center gap-1.5 text-xs text-emerald-900">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    {isArabic ? 'تم توثيق البريد الإلكتروني ✓' : 'Email Verified ✓'}
+                  </span>
+                  <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md">
+                    {isArabic ? 'الهاتف: غير موثّق' : 'Phone: Not Verified'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-800 font-metric" dir="ltr">
+                  {verifiedEmailAddress}
                 </p>
               </div>
 
               <div>
                 <label className="block font-semibold text-[#0F172A] mb-1">
-                  {isArabic ? 'الاسم الكريم:' : 'Full Name:'}
+                  {isArabic ? 'الاسم الكريم (مطلوب):' : 'Full Name (Required):'}
                 </label>
                 <div className="relative">
                   <input
                     type="text"
                     required
                     maxLength={120}
-                    placeholder={
-                      isArabic ? 'مثال: سارة النعيمي أو خالد الظاهري' : 'e.g. Sara Al Nuaimi'
-                    }
+                    placeholder={isArabic ? 'مثال: سارة النعيمي أو خالد الظاهري' : 'e.g. Sara Al Nuaimi'}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    className="w-full h-11 ps-9 pe-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-xl text-xs text-[#1C1917] focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+                    className="w-full h-11 ps-9 pe-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-xl text-xs text-[#1C1917] focus:outline-none focus:border-orange-500"
                   />
                   <User className="w-4 h-4 text-stone-400 absolute start-3 top-3.5" />
                 </div>
               </div>
 
               <div>
-                <label className="block font-semibold text-[#1C1917] mb-1">
-                  {isArabic
-                    ? 'البريد الإلكتروني (لإرسال الإيصالات):'
-                    : 'Email Address (for receipts):'}
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-semibold text-[#0F172A]">
+                    {isArabic ? 'رقم الهاتف المتحرك (مطلوب):' : 'Mobile Phone Number (Required):'}
+                  </label>
+                  <span className="text-[10px] text-slate-500">
+                    {isArabic ? 'يُحفظ بحالة غير موثّق' : 'Marked as not verified'}
+                  </span>
+                </div>
                 <div className="relative">
                   <input
-                    type="email"
-                    maxLength={200}
-                    placeholder="name@example.com"
-                    value={emailAddress}
-                    onChange={(e) => setEmailAddress(e.target.value)}
-                    className="w-full h-11 ps-9 pe-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-xl text-xs text-[#1C1917] focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20"
+                    type="tel"
+                    required
+                    dir="ltr"
+                    placeholder="+971 50 123 4567"
+                    value={normalizedPhone || phoneNumber}
+                    onChange={(e) => {
+                      setNormalizedPhone('');
+                      setPhoneNumber(e.target.value);
+                    }}
+                    className="w-full h-11 ps-9 pe-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-xl text-xs font-metric text-[#1C1917] focus:outline-none focus:border-orange-500"
                   />
-                  <Mail className="w-4 h-4 text-stone-400 absolute start-3 top-3.5" />
+                  <Phone className="w-4 h-4 text-stone-400 absolute start-3 top-3.5" />
                 </div>
               </div>
 
@@ -668,10 +797,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   <RefreshCw className="w-4 h-4 animate-spin" />
                 ) : (
                   <>
-                    <Gift className="w-4 h-4 text-amber-200" />
-                    <span>
-                      {isArabic ? 'حفظ الملف وتفعيل العضوية' : 'Save Profile & Activate Account'}
-                    </span>
+                    <CheckCircle2 className="w-4 h-4 text-amber-100" />
+                    <span>{isArabic ? 'حفظ والمتابعة للطلب' : 'Save & Continue'}</span>
                   </>
                 )}
               </button>
@@ -682,21 +809,16 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           {step === 'welcome' && (
             <div className="py-4 text-center space-y-3 animate-in zoom-in-95">
               <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto shadow-md">
-                <CheckCircle2 className="w-10 h-10 animate-bounce" />
+                <CheckCircle2 className="w-10 h-10" />
               </div>
               <h4 className="font-headline font-black text-xl text-[#0F172A]">
-                {isArabic ? `أهلاً بك، ${fullName}!` : `Welcome, ${fullName}!`}
+                {isArabic ? `تم التوثيق! أهلاً بك، ${fullName}` : `Verified! Welcome, ${fullName}`}
               </h4>
-              <div className="p-4 bg-gradient-to-r from-amber-50 to-amber-100 rounded-2xl border border-amber-300 text-amber-950 font-metric space-y-1">
-                <span className="text-lg font-black text-amber-700 block">
-                  {isArabic ? '🎁 أهلاً بك! حصلت على نقاط ترحيبية' : '🎁 Welcome! You Earned Welcome Points'}
-                </span>
-                <span className="text-[11px] text-amber-800 block">
-                  {isArabic
-                    ? 'تم تفعيل محفظة نقاطك وحفظها تلقائياً في حسابك. يمكنك متابعة رصيدك وجمع المزيد من «نقاطي»!'
-                    : 'Your loyalty wallet is active and saved to your account. Track and earn more inside "My Points"!'}
-                </span>
-              </div>
+              <p className="text-xs text-slate-600">
+                {isArabic
+                  ? 'تم توثيق بريدك الإلكتروني وحفظ رقم هاتفك (غير موثّق). يمكنك الآن إتمام طلباتك.'
+                  : 'Your email is verified and your phone number is saved (marked as not verified). You can now place orders.'}
+              </p>
             </div>
           )}
         </div>
@@ -705,7 +827,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
         <div className="px-6 py-3 bg-[#FAF8F5] border-t border-[#EAE4DC] flex items-center justify-between text-[11px] text-[#64748B]">
           <span className="flex items-center gap-1.5">
             <Lock className="w-3.5 h-3.5 text-emerald-600" />
-            {isArabic ? 'بياناتك مشفرة ومحمية 100%' : 'Encrypted & Secure'}
+            {isArabic ? 'حد أقصى 5 محاولات/ساعة • رمز لمرة واحدة' : 'Max 5 attempts/hr • Single-use code'}
           </span>
           <span className="font-semibold text-amber-800">Flaster UAE</span>
         </div>

@@ -6,6 +6,7 @@ import {
   updateMerchantCommissionRate,
   updateMerchantSubscriptionTier,
   updateMerchantOpenStatus,
+  updateMerchantDeliveryStatus,
   getCommissionAuditLogs,
   getPlatformSettings,
   updatePlatformSettings,
@@ -256,4 +257,38 @@ router.post('/merchants/:merchantId/open-status', requireMerchantOrAdminAuth, as
   }
 });
 
+/**
+ * 10. POST /api/finance/merchants/:merchantId/delivery-status (Owning Merchant or Admin)
+ */
+router.post('/merchants/:merchantId/delivery-status', requireMerchantOrAdminAuth, async (req, res) => {
+  try {
+    const { merchantId } = req.params;
+    const { offersDelivery } = req.body || {};
+    const caller = (req as express.Request & { caller?: { role: string; merchantId?: string } }).caller;
+    if (caller?.role === 'merchant') {
+      if (!caller.merchantId || caller.merchantId !== merchantId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: لا يمكنك تغيير خيار التوصيل لمطعم آخر',
+        });
+      }
+    }
+    if (typeof offersDelivery !== 'boolean') {
+      return res.status(400).json({
+        success: false,
+        error: 'offersDelivery boolean is required',
+      });
+    }
+    const result = await updateMerchantDeliveryStatus({
+      merchantId: caller?.role === 'merchant' ? caller.merchantId! : merchantId,
+      offersDelivery,
+    });
+    return res.json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: errorMsg });
+  }
+});
+
 export default router;
+

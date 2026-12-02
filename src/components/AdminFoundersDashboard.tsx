@@ -28,7 +28,9 @@ import {
   Copy,
   Check,
   Camera,
-  MessageSquare
+  BellRing,
+  Mail,
+  Truck
 } from 'lucide-react';
 import { 
   Order, 
@@ -41,7 +43,8 @@ import {
   CommissionAuditLog,
   SurplusItem,
   Category,
-  OfferSection
+  OfferSection,
+  OrderNotificationLog
 } from '../types';
 import { translations } from '../translations';
 import { useAuth } from '../context/AuthContext';
@@ -73,7 +76,11 @@ import {
   logCommissionChangeToFirestore, 
   updatePlatformSettingsInFirestore,
   subscribeToAllSocialFollowClaims,
-  revokeSocialFollowClaimInFirestore
+  approveSocialFollowClaimInFirestore,
+  rejectSocialFollowClaimInFirestore,
+  revokeSocialFollowClaimInFirestore,
+  updateMerchantDeliveryStatusInFirestore,
+  updateMerchantNotificationEmailInFirestore
 } from '../firebase/db';
 import { getAuthHeaders, setPortalSessionToken } from '../firebase/authHeaders';
 import { registerCatalogItemOnBackend } from '../firebase/orders';
@@ -94,6 +101,15 @@ interface AdminFoundersDashboardProps {
   onAddPartnerStore?: (partner: MerchantPartner, initialItem?: SurplusItem) => void;
   onDeleteMerchant?: (merchantId: string) => void;
   onUpdateMerchantStatus?: (merchantId: string, disabled: boolean) => void;
+  onToggleMerchantDelivery?: (merchantId: string, offersDelivery: boolean) => void;
+  onUpdateMerchantNotificationSettings?: (
+    merchantId: string,
+    updates: {
+      notificationEmail?: string;
+      pushEnabled?: boolean;
+      pushSubscriptionCount?: number;
+    }
+  ) => void;
   platformSettings?: PlatformSettings;
   onUpdatePlatformSettings?: (settings: PlatformSettings) => void;
 }
@@ -113,6 +129,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   onAddPartnerStore,
   onDeleteMerchant,
   onUpdateMerchantStatus,
+  onToggleMerchantDelivery,
+  onUpdateMerchantNotificationSettings,
   platformSettings = DEFAULT_PLATFORM_SETTINGS,
   onUpdatePlatformSettings,
 }) => {
@@ -158,19 +176,30 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     }>;
     services: {
       emailConfigured: boolean;
+      emailProvider?: 'resend' | 'smtp' | 'none';
       adminAlertEmailConfigured: boolean;
-      whatsappConfigured: boolean;
+      webPushConfigured: boolean;
       portalSecretConfigured: boolean;
       pickupPepperConfigured: boolean;
       appUrlConfigured: boolean;
     };
   } | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
-  const [waTestPhone, setWaTestPhone] = useState(platformSettings.supportPhoneE164 || '');
-  const [waTestSending, setWaTestSending] = useState(false);
-  const [waTestFeedback, setWaTestFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [expiryReminderSending, setExpiryReminderSending] = useState(false);
-  const [expiryReminderFeedback, setExpiryReminderFeedback] = useState<string | null>(null);
+  const [notifLogs, setNotifLogs] = useState<OrderNotificationLog[]>([]);
+  const [pushConfigStatus, setPushConfigStatus] = useState<{
+    webPushConfigured: boolean;
+    vapidPublicKeyConfigured: boolean;
+    vapidPrivateKeyConfigured: boolean;
+    emailConfigured: boolean;
+    emailProvider: 'resend' | 'smtp' | 'none';
+  } | null>(null);
+  const [notifLogsLoading, setNotifLogsLoading] = useState(false);
+  const [notifLogsFilter, setNotifLogsFilter] = useState<'all' | 'failed'>('all');
+  const [emailDraftByMerchant, setEmailDraftByMerchant] = useState<Record<string, string>>({});
+  const [savingEmailMerchantId, setSavingEmailMerchantId] = useState<string | null>(null);
+  const [emailMerchantFeedback, setEmailMerchantFeedback] = useState<
+    Record<string, { ok: boolean; text: string }>
+  >({});
 
   const isAuthorizedAdmin = isFirebaseAdmin || adminPinVerified;
   const adminActorIdentifier = currentUser?.email || currentUser?.uid || 'admin-console';
@@ -271,11 +300,12 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     (async () => {
       try {
         const headers = await getAuthHeaders();
-        const [logsRes, gwRes, merchantsRes, opsRes] = await Promise.all([
+        const [logsRes, gwRes, merchantsRes, opsRes, pushLogsRes] = await Promise.all([
           fetch('/api/finance/commissions/logs', { headers }),
           fetch('/api/payments/gateway-status'),
           fetch('/api/auth/merchants', { headers }),
           fetch('/api/auth/ops-status', { headers }),
+          fetch('/api/push/logs', { headers }),
         ]);
         if (!active) return;
         if (logsRes.ok) {
@@ -294,6 +324,19 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           const data = await opsRes.json();
           if (data.success && data.ops) {
             setOpsStatus(data.ops);
+          }
+        }
+        if (pushLogsRes.ok) {
+          const data = await pushLogsRes.json();
+          if (data.success) {
+            if (Array.isArray(data.logs)) setNotifLogs(data.logs);
+            setPushConfigStatus({
+              webPushConfigured: Boolean(data.webPush?.configured),
+              vapidPublicKeyConfigured: Boolean(data.webPush?.publicKeyConfigured),
+              vapidPrivateKeyConfigured: Boolean(data.webPush?.privateKeyConfigured),
+              emailConfigured: Boolean(data.emailFallback?.configured),
+              emailProvider: data.emailFallback?.provider || 'none',
+            });
           }
         }
         if (merchantsRes.ok) {
@@ -350,6 +393,103 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     };
   }, [isAuthorizedAdmin]);
 
+  const handleRefreshNotificationLogs = async () => {
+    setNotifLogsLoading(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/push/logs', { headers });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success) {
+          if (Array.isArray(data.logs)) setNotifLogs(data.logs);
+          setPushConfigStatus({
+            webPushConfigured: Boolean(data.webPush?.configured),
+            vapidPublicKeyConfigured: Boolean(data.webPush?.publicKeyConfigured),
+            vapidPrivateKeyConfigured: Boolean(data.webPush?.privateKeyConfigured),
+            emailConfigured: Boolean(data.emailFallback?.configured),
+            emailProvider: data.emailFallback?.provider || 'none',
+          });
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setNotifLogsLoading(false);
+    }
+  };
+
+  const handleSaveMerchantNotificationEmail = async (store: MerchantPartner) => {
+    const draftEmail = (emailDraftByMerchant[store.id] ?? store.notificationEmail ?? '').trim().toLowerCase();
+    setSavingEmailMerchantId(store.id);
+    setEmailMerchantFeedback((prev) => {
+      const next = { ...prev };
+      delete next[store.id];
+      return next;
+    });
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/push/email-settings', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          merchantId: store.id,
+          notificationEmail: draftEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setEmailMerchantFeedback((prev) => ({
+          ...prev,
+          [store.id]: {
+            ok: false,
+            text:
+              data.error ||
+              (isArabic ? 'تعذر حفظ البريد الاحتياطي للمتجر.' : 'Failed to save fallback email.'),
+          },
+        }));
+        return;
+      }
+
+      const savedEmail: string = data.notificationEmail || '';
+      setPartnerStores((prev) =>
+        prev.map((s) =>
+          s.id === store.id
+            ? {
+                ...s,
+                notificationEmail: savedEmail || undefined,
+              }
+            : s
+        )
+      );
+      onUpdateMerchantNotificationSettings?.(store.id, { notificationEmail: savedEmail });
+      void updateMerchantNotificationEmailInFirestore(store.id, savedEmail);
+
+      setEmailMerchantFeedback((prev) => ({
+        ...prev,
+        [store.id]: {
+          ok: true,
+          text: savedEmail
+            ? isArabic
+              ? 'تم حفظ البريد الاحتياطي للطلبات ✓'
+              : 'Fallback notification email saved ✓'
+            : isArabic
+              ? 'تم مسح البريد الاحتياطي.'
+              : 'Fallback email cleared.',
+        },
+      }));
+    } catch {
+      setEmailMerchantFeedback((prev) => ({
+        ...prev,
+        [store.id]: {
+          ok: false,
+          text: isArabic ? 'تعذر الاتصال بالخادم.' : 'Server connection error.',
+        },
+      }));
+    } finally {
+      setSavingEmailMerchantId(null);
+    }
+  };
+
   // Live subscription to customer social media follow claims for verification & unfollow point deduction
   useEffect(() => {
     if (!isAuthorizedAdmin) return;
@@ -358,6 +498,66 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     });
     return () => unsubscribe();
   }, [isAuthorizedAdmin]);
+
+  const handleApproveSocialFollowClaim = async (claim: SocialFollowClaimRecord) => {
+    setRevokingClaimId(claim.id);
+    try {
+      const firestoreRes = await approveSocialFollowClaimInFirestore(claim);
+      try {
+        const headers = await getAuthHeaders();
+        await fetch('/api/loyalty/admin/approve-social-follow', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            customerId: claim.customerId,
+            pageId: claim.pageId,
+            handle: claim.handle,
+          }),
+        });
+      } catch {
+        // Firestore approval already applied
+      }
+      if (firestoreRes.success) {
+        setUserToast(
+          isArabic
+            ? `✓ تم اعتماد متابعة حساب ${claim.handle} وإضافة +5 نقاط إلى محفظة العميل بنجاح.`
+            : `✓ Approved ${claim.handle} and credited +5 points to customer balance.`
+        );
+      } else {
+        setUserToast(
+          isArabic
+            ? 'تعذر اعتماد النقاط في Firestore — يرجى التأكد من تسجيل الدخول بحساب المشرف.'
+            : 'Unable to approve points in Firestore — verify admin Google sign-in.'
+        );
+      }
+      setTimeout(() => setUserToast(null), 4500);
+    } finally {
+      setRevokingClaimId(null);
+    }
+  };
+
+  const handleRejectSocialFollowClaim = async (claim: SocialFollowClaimRecord) => {
+    setRevokingClaimId(claim.id);
+    try {
+      const firestoreRes = await rejectSocialFollowClaimInFirestore(claim);
+      if (firestoreRes.success) {
+        setUserToast(
+          isArabic
+            ? `✕ تم رفض طلب حساب ${claim.handle} (لم يتم العثور على المتابعة — لم تُضف أي نقاط).`
+            : `✕ Rejected ${claim.handle} (follow not found — 0 points awarded).`
+        );
+      } else {
+        setUserToast(
+          isArabic
+            ? 'تعذر رفض الطلب في Firestore — يرجى التأكد من تسجيل الدخول بحساب المشرف.'
+            : 'Unable to reject claim in Firestore — verify admin Google sign-in.'
+        );
+      }
+      setTimeout(() => setUserToast(null), 4500);
+    } finally {
+      setRevokingClaimId(null);
+    }
+  };
 
   const handleRevokeSocialFollowClaim = async (claim: SocialFollowClaimRecord) => {
     setRevokingClaimId(claim.id);
@@ -576,6 +776,37 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setTimeout(() => setStoreToast(null), 4000);
   };
 
+  const handleTogglePartnerDelivery = async (storeId: string, currentOffersDelivery: boolean) => {
+    const nextOffersDelivery = !currentOffersDelivery;
+    setPartnerStores((prev) =>
+      prev.map((m) => (m.id === storeId ? { ...m, offersDelivery: nextOffersDelivery } : m))
+    );
+    if (onToggleMerchantDelivery) {
+      onToggleMerchantDelivery(storeId, nextOffersDelivery);
+    }
+    void updateMerchantDeliveryStatusInFirestore(storeId, nextOffersDelivery);
+    try {
+      const headers = await getAuthHeaders();
+      await fetch(`/api/finance/merchants/${encodeURIComponent(storeId)}/delivery-status`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ offersDelivery: nextOffersDelivery }),
+      });
+    } catch {
+      // Firestore & state already updated
+    }
+    setStoreToast(
+      nextOffersDelivery
+        ? isArabic
+          ? '🚚 تم تفعيل توصيل المطعم المباشر لهذا المتجر.'
+          : '🚚 Store direct delivery enabled.'
+        : isArabic
+          ? '🏪 تم إيقاف التوصيل — استلام من الفرع فقط لهذا المتجر.'
+          : '🏪 Store delivery disabled — self-pickup only.'
+    );
+    setTimeout(() => setStoreToast(null), 3500);
+  };
+
   // Helper to determine exact commission rate for an order:
   // ALWAYS honors the historical snapshot frozen at order creation time so past sales never change!
   const getOrderCommissionRate = (order: Order): number => {
@@ -710,6 +941,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   const [newStoreLng, setNewStoreLng] = useState(55.9555);
   const [newStoreRate, setNewStoreRate] = useState(15);
   const [newStorePhone, setNewStorePhone] = useState('+971 50 ');
+  const [newStoreNotificationEmail, setNewStoreNotificationEmail] = useState('');
   const [newStoreAvatar, setNewStoreAvatar] = useState('https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=120&auto=format&fit=crop&q=80');
 
   // One-time restaurant credentials banner state (displayed ONCE to Admin after create or reset)
@@ -827,6 +1059,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     const sanitizedPhone = newStorePhone.trim() && newStorePhone.replace(/\D/g, '').length >= 7
       ? newStorePhone.trim()
       : '+971 50 000 0000';
+    const cleanNotificationEmail = newStoreNotificationEmail.trim().toLowerCase();
 
     try {
       const headers = await getAuthHeaders();
@@ -838,6 +1071,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           name: enName,
           nameAr: arName,
           phone: sanitizedPhone,
+          notificationEmail: cleanNotificationEmail || undefined,
           category: newStoreCategory,
           neighborhood: newStoreZone,
           neighborhoodAr: newStoreZone,
@@ -888,6 +1122,9 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       activeListingsCount: createInitialListing ? 1 : 0,
       totalSalesAed: 0,
       phone: newStorePhone,
+      notificationEmail: cleanNotificationEmail || undefined,
+      pushEnabled: false,
+      pushSubscriptionCount: 0,
       lat: Number(newStoreLat) || 25.7925,
       lng: Number(newStoreLng) || 55.9555,
       address: newStoreAddressEn,
@@ -956,6 +1193,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setNewStoreIdInput('');
     setNewStoreNameAr('');
     setNewStoreNameEn('');
+    setNewStoreNotificationEmail('');
     setNewBoxTitleAr('');
     setNewBoxTitleEn('');
     setNewBoxOfferType('surplus');
@@ -2036,6 +2274,23 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                   </div>
                 </div>
 
+                {/* Restaurant Fallback Order Notification Email (Web Push + Email Backup) */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <label className="block font-bold text-slate-900">
+                    {isArabic
+                      ? 'البريد الإلكتروني الاحتياطي لإشعارات الطلبات (يُرسل تلقائياً عند تعذر Web Push)'
+                      : 'Fallback Order Alert Email (automatically sent if Web Push is off or fails)'}
+                  </label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    placeholder="orders@restaurant.ae"
+                    value={newStoreNotificationEmail}
+                    onChange={(e) => setNewStoreNotificationEmail(e.target.value)}
+                    className="w-full h-10 px-3 bg-white border border-slate-300 rounded-lg text-xs font-metric"
+                  />
+                </div>
+
                 {/* Secondary Store Info */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
@@ -2320,12 +2575,20 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         </label>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-metric">
-                        <span className="flex items-center gap-1 font-bold text-amber-950 font-sans">
-                          <Lock className="w-3 h-3 text-amber-700" />
-                          {isArabic
-                            ? `إضافة المنصة التلقائية (+${CUSTOMER_SERVICE_FEE_AED.toFixed(2)} د.إ مدمجة بسعر العرض دون إظهارها كرسوم للزبون)`
-                            : `Auto Platform Markup (+${CUSTOMER_SERVICE_FEE_AED.toFixed(2)} AED blended invisibly into customer price)`}
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-metric">
+                        <span className="flex items-center gap-1 font-bold text-emerald-950 font-sans">
+                          {CUSTOMER_SERVICE_FEE_AED > 0 ? (
+                            <>
+                              <Lock className="w-3 h-3 text-amber-700" />
+                              {isArabic
+                                ? `إضافة المنصة التلقائية (+${CUSTOMER_SERVICE_FEE_AED.toFixed(2)} د.إ)`
+                                : `Auto Platform Markup (+${CUSTOMER_SERVICE_FEE_AED.toFixed(2)} AED)`}
+                            </>
+                          ) : (
+                            isArabic
+                              ? 'بدون رسوم خدمة إضافية للزبون (0.00 د.إ)'
+                              : 'Zero customer service fee (0.00 AED)'
+                          )}
                         </span>
                         <span className="font-extrabold text-emerald-800">
                           {isArabic ? 'السعر الظاهر للزبون:' : 'Customer Display Price:'}{' '}
@@ -2419,6 +2682,24 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         <span className={`font-bold ${storeIsOpen ? 'text-emerald-700' : 'text-red-700'}`}>
                           {storeIsOpen ? (isArabic ? 'مفتوح' : 'Open') : (isArabic ? 'مغلق' : 'Closed')}
                         </span>
+                        <span>•</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleTogglePartnerDelivery(store.id, Boolean(store.offersDelivery))}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold text-[10px] border transition-colors cursor-pointer ${
+                            store.offersDelivery
+                              ? 'bg-[#EFF4EC] text-[#4F6345] border-[#6E8462]/40 hover:bg-[#E1EBDB]'
+                              : 'bg-stone-100 text-[#78716C] border-stone-200 hover:bg-stone-200/70'
+                          }`}
+                          title={isArabic ? 'اضغط لتفعيل أو إيقاف توصيل هذا المطعم' : 'Toggle store direct delivery'}
+                        >
+                          <Truck className="w-3 h-3" />
+                          <span>
+                            {store.offersDelivery
+                              ? (isArabic ? 'توصيل متاح' : 'Delivery ON')
+                              : (isArabic ? 'استلام فقط' : 'Pickup Only')}
+                          </span>
+                        </button>
                       </div>
                     </div>
 
@@ -2566,6 +2847,71 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     </div>
                   </div>
 
+                  {/* Per-Restaurant Web Push Status & Fallback Notification Email */}
+                  {(() => {
+                    const draftEmail = emailDraftByMerchant[store.id] ?? store.notificationEmail ?? '';
+                    const fb = emailMerchantFeedback[store.id];
+                    const subCount = store.pushSubscriptionCount || 0;
+                    const pushOn = Boolean(store.pushEnabled || subCount > 0);
+                    return (
+                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                            <BellRing className="w-3.5 h-3.5 text-[#9E1B28]" />
+                            <span>{isArabic ? 'إشعارات الطلبات (Web Push)' : 'Web Push Order Alerts'}</span>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              pushOn
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                : 'bg-amber-100 text-amber-800 border border-amber-300'
+                            }`}
+                          >
+                            {pushOn
+                              ? isArabic
+                                ? `مفعّل ✓ (${subCount || 1} جهاز)`
+                                : `Enabled ✓ (${subCount || 1} device${subCount === 1 ? '' : 's'})`
+                              : isArabic
+                                ? 'غير مفعّل'
+                                : 'Not Enabled'}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="email"
+                            dir="ltr"
+                            value={draftEmail}
+                            onChange={(e) =>
+                              setEmailDraftByMerchant((prev) => ({
+                                ...prev,
+                                [store.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="orders@restaurant.ae"
+                            className="flex-1 h-8 px-2.5 rounded-lg bg-white border border-slate-300 text-[11px] font-metric text-slate-900"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingEmailMerchantId === store.id}
+                            onClick={() => void handleSaveMerchantNotificationEmail(store)}
+                            className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                          >
+                            {savingEmailMerchantId === store.id
+                              ? '...'
+                              : isArabic
+                                ? 'حفظ البريد'
+                                : 'Save Email'}
+                          </button>
+                        </div>
+                        {fb && (
+                          <p className={`text-[10.5px] font-bold ${fb.ok ? 'text-emerald-800' : 'text-red-700'}`}>
+                            {fb.text}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   {/* Per-Restaurant Credential & Access Control Actions */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#EAE4DC]">
                     <button
@@ -2675,7 +3021,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
             </div>
           )}
 
-          {/* Social Follow Verification & Unfollow Point Deduction Panel */}
+          {/* Social Follow Verification, Approval & Unfollow Point Deduction Panel */}
           <div className="bg-[#FFFDF9] rounded-xl border border-[#EAE4DC] overflow-hidden shadow-xs">
             <div className="p-4 border-b border-[#EAE4DC] flex flex-wrap items-center justify-between gap-3 text-xs">
               <div>
@@ -2683,14 +3029,20 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                   <ShieldCheck className="w-4 h-4 text-[#059669]" />
                   <span>
                     {isArabic
-                      ? 'التحقق من متابعات السوشيال ميديا وخصم النقاط عند إلغاء المتابعة'
-                      : 'Social Follow Audit & Unfollow Point Deduction'}
+                      ? 'مراجعة واعتماد متابعات السوشيال ميديا (+5 نقاط بعد التأكيد)'
+                      : 'Social Follow Verification & Approval (+5 pts after confirmation)'}
                   </span>
+                  {socialFollowClaims.filter((c) => c.status === 'pending').length > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                      {socialFollowClaims.filter((c) => c.status === 'pending').length}{' '}
+                      {isArabic ? 'بانتظار المراجعة' : 'Pending'}
+                    </span>
+                  )}
                 </h3>
                 <p className="text-[11px] text-[#78716C] mt-0.5">
                   {isArabic
-                    ? 'راجعي أسماء حسابات العملاء (@username) على صفحاتنا الرسمية؛ وإذا ألغى أي عميل المتابعة اضغطي زر الخصم لاسترجاع الـ 5 نقاط فوراً.'
-                    : 'Review submitted @username handles on our official pages; click deduct if a user unfollowed to remove 5 points immediately.'}
+                    ? 'لا تُضاف أي نقاط تلقائياً. تأكدي من وجود حساب العميل ضمن متابعي صفحتنا الرسمية ثم اضغطي «اعتماد (+5)» أو «رفض».'
+                    : 'No points are auto-credited. Confirm the customer handle follows our official page, then click Approve (+5) or Reject.'}
                 </p>
               </div>
               <a
@@ -2709,8 +3061,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 <thead className="bg-[#FAF7F2] border-b border-[#EAE4DC] text-[#78716C] font-bold uppercase text-[10px]">
                   <tr>
                     <th className="px-4 py-2.5">{isArabic ? 'العميل' : 'Customer'}</th>
-                    <th className="px-4 py-2.5">{isArabic ? 'المنصة' : 'Platform'}</th>
-                    <th className="px-4 py-2.5">{isArabic ? 'اسم الحساب (@username)' : 'Handle'}</th>
+                    <th className="px-4 py-2.5">{isArabic ? 'المنصة وحسابنا الرسمي' : 'Platform & Official Page'}</th>
+                    <th className="px-4 py-2.5">{isArabic ? 'حساب العميل (@username)' : 'Customer Handle'}</th>
                     <th className="px-4 py-2.5">{isArabic ? 'الحالة' : 'Status'}</th>
                     <th className="px-4 py-2.5 text-center">{isArabic ? 'إجراء الإدارة' : 'Admin Action'}</th>
                   </tr>
@@ -2720,8 +3072,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     <tr>
                       <td colSpan={5} className="px-4 py-6 text-center text-[#78716C]">
                         {isArabic
-                          ? 'لا توجد طلبات توثيق متابعة مسجلة بعد. عندما يوثق العملاء حساباتهم من نافذة «نقاطي» ستظهر هنا فوراً.'
-                          : 'No social follow claims submitted yet. Claims submitted from "My Points" will appear here live.'}
+                          ? 'لا توجد طلبات توثيق متابعة مسجلة بعد. عندما يرسل العملاء حساباتهم من نافذة «نقاطي» ستظهر هنا للمراجعة.'
+                          : 'No social follow claims submitted yet. Claims submitted from "My Points" will appear here live for review.'}
                       </td>
                     </tr>
                   ) : (
@@ -2733,27 +3085,76 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                           : pageMeta.nameEn
                         : claim.pageId;
                       return (
-                        <tr key={claim.id} className="hover:bg-[#FAF7F2]">
+                        <tr
+                          key={claim.id}
+                          className={claim.status === 'pending' ? 'bg-amber-50/40 hover:bg-amber-50/70' : 'hover:bg-[#FAF7F2]'}
+                        >
                           <td className="px-4 py-3 font-bold text-[#1C1917]">
                             {claim.customerName || claim.customerId.slice(0, 12)}
                           </td>
-                          <td className="px-4 py-3 text-[#57534E] font-semibold">{platformLabel}</td>
+                          <td className="px-4 py-3 text-[#57534E] font-semibold">
+                            <div className="flex flex-col">
+                              <span>{platformLabel}</span>
+                              {pageMeta && (
+                                <a
+                                  href={pageMeta.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[10px] font-metric text-[#9E1B28] hover:underline"
+                                  dir="ltr"
+                                >
+                                  {pageMeta.handle} ↗
+                                </a>
+                              )}
+                            </div>
+                          </td>
                           <td className="px-4 py-3 font-metric font-bold text-[#1C1917]" dir="ltr">
                             {claim.handle}
                           </td>
                           <td className="px-4 py-3">
-                            {claim.status === 'active' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                {isArabic ? 'نشط (+5 نقاط)' : 'Active (+5 pts)'}
+                            {claim.status === 'pending' ? (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-bold">
+                                {isArabic ? 'قيد المراجعة (0 نقاط)' : 'Pending Review (0 pts)'}
+                              </span>
+                            ) : claim.status === 'active' ? (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                {isArabic ? 'موثّق (+5 نقاط)' : 'Verified (+5 pts)'}
+                              </span>
+                            ) : claim.status === 'rejected' ? (
+                              <span className="px-2 py-0.5 rounded-md bg-stone-200 text-stone-700 text-[10px] font-bold">
+                                {isArabic ? 'مرفوض (لم يتابع)' : 'Rejected (Not Following)'}
                               </span>
                             ) : (
-                              <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded-md bg-red-100 text-red-800 text-[10px] font-bold">
                                 {isArabic ? 'تم الخصم (-5 نقاط)' : 'Revoked (-5 pts)'}
                               </span>
                             )}
                           </td>
                           <td className="px-4 py-3 text-center">
-                            {claim.status === 'active' ? (
+                            {claim.status === 'pending' ? (
+                              <div className="flex items-center justify-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={revokingClaimId === claim.id}
+                                  onClick={() => void handleApproveSocialFollowClaim(claim)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50 transition-colors"
+                                >
+                                  {revokingClaimId === claim.id
+                                    ? '...'
+                                    : isArabic
+                                      ? 'اعتماد (+5) ✓'
+                                      : 'Approve (+5) ✓'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={revokingClaimId === claim.id}
+                                  onClick={() => void handleRejectSocialFollowClaim(claim)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-red-50 border border-red-200 text-[#DC2626] font-bold text-[11px] cursor-pointer disabled:opacity-50 transition-colors"
+                                >
+                                  {isArabic ? 'رفض ✕' : 'Reject ✕'}
+                                </button>
+                              </div>
+                            ) : claim.status === 'active' ? (
                               <button
                                 type="button"
                                 disabled={revokingClaimId === claim.id}
@@ -2768,6 +3169,10 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                                     ? 'ألغى المتابعة — خصم 5 نقاط'
                                     : 'Unfollowed — Deduct 5 pts'}
                               </button>
+                            ) : claim.status === 'rejected' ? (
+                              <span className="text-[11px] text-[#78716C]">
+                                {isArabic ? 'تم الرفض بدون نقاط' : 'Rejected (0 pts)'}
+                              </span>
                             ) : (
                               <span className="text-[11px] text-[#78716C]">
                                 {isArabic ? 'تم استرداد النقاط' : 'Points deducted'}
@@ -3562,165 +3967,204 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               )}
             </div>
 
-            {/* Automatic WhatsApp Store Alerts Setup & Live Connection Test Card */}
-            <div className="p-4 rounded-xl border-2 border-emerald-200 bg-emerald-50/40 space-y-3">
+            {/* Web Push (PWA VAPID) & Email Verification/Fallback Status + Delivery Logs */}
+            <div className="p-4 rounded-xl border-2 border-slate-200 bg-slate-50/70 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
-                  <MessageSquare className="w-4 h-4 text-[#059669]" />
+                  <BellRing className="w-4 h-4 text-[#9E1B28]" />
                   <span>
                     {isArabic
-                      ? 'ربط إشعارات الواتساب التلقائية للمتاجر (الطلبات + انتهاء الاشتراك):'
-                      : 'Automatic WhatsApp Store Alerts (Orders + Subscription Expiry):'}
+                      ? 'إشعارات المطاعم (Web Push PWA) والتحقق بالبريد الإلكتروني:'
+                      : 'Restaurant Web Push (PWA) & Email Verification / Fallback:'}
                   </span>
                 </span>
-                <span
-                  className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
-                    opsStatus?.services?.whatsappConfigured
-                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-                      : 'bg-amber-100 text-amber-900 border-amber-300'
-                  }`}
-                >
-                  {opsStatus?.services?.whatsappConfigured
-                    ? isArabic
-                      ? 'متصل ومفعّل ✓'
-                      : 'Connected & Live ✓'
-                    : isArabic
-                      ? 'بانتظار مفتاحي Meta في Render ⏳'
-                      : 'Pending Meta Keys in Render ⏳'}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-lg bg-white border border-emerald-200/80 text-[11px] text-slate-700 space-y-1.5 leading-relaxed">
-                <p className="font-bold text-slate-900">
-                  {isArabic
-                    ? 'طريقة التفعيل (مرة واحدة في Render Environment):'
-                    : 'One-Time Setup in Render Environment:'}
-                </p>
-                <ol className="list-decimal list-inside space-y-1">
-                  <li>
-                    {isArabic
-                      ? 'من حساب Meta for Developers (WhatsApp Business) انسخي التوكن الدائم وضعيه في: META_WHATSAPP_TOKEN'
-                      : 'Copy your permanent token from Meta for Developers into: META_WHATSAPP_TOKEN'}
-                  </li>
-                  <li>
-                    {isArabic
-                      ? 'انسخي رقم معرّف الهاتف (Phone Number ID) وضعيه في: META_WHATSAPP_PHONE_ID'
-                      : 'Copy your Phone Number ID into: META_WHATSAPP_PHONE_ID'}
-                  </li>
-                  <li>
-                    {isArabic
-                      ? 'اضغطي Save Changes في Render — بعدها ستصل رسائل الطلبات الجديدة وتنبيهات انتهاء الاشتراك الشهري تلقائياً لواتساب كل متجر.'
-                      : 'Click Save Changes in Render — stores will automatically receive new order alerts and monthly subscription expiry reminders.'}
-                  </li>
-                </ol>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="tel"
-                  dir="ltr"
-                  value={waTestPhone}
-                  onChange={(e) => setWaTestPhone(e.target.value)}
-                  placeholder="+971501234567"
-                  className="flex-1 h-9 px-3 rounded-lg bg-white border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-emerald-600"
-                />
-                <button
-                  type="button"
-                  disabled={waTestSending}
-                  onClick={async () => {
-                    setWaTestSending(true);
-                    setWaTestFeedback(null);
-                    try {
-                      const headers = await getAuthHeaders();
-                      const res = await fetch('/api/payments/whatsapp-test', {
-                        method: 'POST',
-                        headers,
-                        body: JSON.stringify({ phone: waTestPhone }),
-                      });
-                      const data = await res.json();
-                      if (res.ok && data.success) {
-                        setWaTestFeedback({ ok: true, text: data.message || 'تم إرسال رسالة التجربة بنجاح ✓' });
-                      } else {
-                        setWaTestFeedback({
-                          ok: false,
-                          text: data.error || data.reason || 'تعذر إرسال رسالة التجربة.',
-                        });
-                      }
-                    } catch {
-                      setWaTestFeedback({ ok: false, text: 'تعذر الاتصال بالخادم.' });
-                    } finally {
-                      setWaTestSending(false);
-                    }
-                  }}
-                  className="h-9 px-4 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  <span>
-                    {waTestSending
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                      pushConfigStatus?.webPushConfigured
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                        : 'bg-amber-100 text-amber-900 border-amber-300'
+                    }`}
+                  >
+                    {pushConfigStatus?.webPushConfigured
                       ? isArabic
-                        ? 'جاري الإرسال...'
-                        : 'Sending...'
+                        ? 'Web Push (VAPID): جاهز ✓'
+                        : 'Web Push (VAPID): Ready ✓'
                       : isArabic
-                        ? 'تجربة إرسال واتساب الآن'
-                        : 'Send Test WhatsApp'}
+                        ? 'Web Push (VAPID): غير مهيأ'
+                        : 'Web Push (VAPID): Not Configured'}
                   </span>
-                </button>
+                  <span
+                    className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full border ${
+                      pushConfigStatus?.emailConfigured
+                        ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                        : 'bg-amber-100 text-amber-900 border-amber-300'
+                    }`}
+                  >
+                    {pushConfigStatus?.emailConfigured
+                      ? isArabic
+                        ? `البريد الإلكتروني (${pushConfigStatus.emailProvider}): جاهز ✓`
+                        : `Email (${pushConfigStatus.emailProvider}): Ready ✓`
+                      : isArabic
+                        ? 'البريد الإلكتروني: غير مهيأ'
+                        : 'Email: Not Configured'}
+                  </span>
+                </div>
               </div>
 
-              {waTestFeedback && (
-                <p className={`text-[11px] font-bold ${waTestFeedback.ok ? 'text-emerald-700' : 'text-amber-800'}`}>
-                  {waTestFeedback.text}
-                </p>
-              )}
-
-              <div className="pt-2 border-t border-emerald-200/70 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-600">
+              {/* Honest per-variable environment readiness */}
+              <div className="p-3 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-700 space-y-2">
+                <div className="font-bold text-slate-900">
                   {isArabic
-                    ? 'فحص المتاجر التي انتهى اشتراكها الشهري وإرسال تذكير التجديد عبر زينا على واتسابها:'
-                    : 'Scan expired monthly plans and send Ziina renewal alerts on WhatsApp:'}
-                </span>
-                <button
-                  type="button"
-                  disabled={expiryReminderSending}
-                  onClick={async () => {
-                    setExpiryReminderSending(true);
-                    setExpiryReminderFeedback(null);
-                    try {
-                      const headers = await getAuthHeaders();
-                      const res = await fetch('/api/payments/subscription-send-expiry-alerts', {
-                        method: 'POST',
-                        headers,
-                      });
-                      const data = await res.json();
-                      if (res.ok && data.success) {
-                        setExpiryReminderFeedback(
-                          isArabic
-                            ? `تم فحص ${data.checked} اشتراك — منتهية: ${data.expiredCount} • تم إرسال ${data.notified} رسالة واتساب.`
-                            : `Scanned ${data.checked} plans — expired: ${data.expiredCount} • WhatsApp alerts sent: ${data.notified}.`
-                        );
-                      } else {
-                        setExpiryReminderFeedback(data.error || 'تعذر تنفيذ الفحص.');
-                      }
-                    } catch {
-                      setExpiryReminderFeedback('تعذر الاتصال بالخادم.');
-                    } finally {
-                      setExpiryReminderSending(false);
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-900 font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                >
-                  {expiryReminderSending
-                    ? isArabic
-                      ? 'جاري الفحص...'
-                      : 'Checking...'
-                    : isArabic
-                      ? 'إرسال تنبيهات انتهاء الاشتراك الآن'
-                      : 'Send Expiry Alerts Now'}
-                </button>
+                    ? 'حالة متغيرات البيئة على الخادم (مجانية 100% ولا تُحفظ أي أسرار في المتصفح):'
+                    : 'Server Environment Variables Status (No secrets stored in browser):'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 font-mono text-[10.5px]">
+                  {[
+                    { key: 'VAPID_PUBLIC_KEY', ok: Boolean(pushConfigStatus?.vapidPublicKeyConfigured) },
+                    { key: 'VAPID_PRIVATE_KEY', ok: Boolean(pushConfigStatus?.vapidPrivateKeyConfigured) },
+                    { key: 'RESEND_API_KEY / SMTP_HOST', ok: Boolean(pushConfigStatus?.emailConfigured) },
+                  ].map((item) => (
+                    <div
+                      key={item.key}
+                      className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${
+                        item.ok
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      <span className="truncate font-bold">{item.key}</span>
+                      <span className="font-sans font-extrabold shrink-0">
+                        {item.ok ? '✓' : isArabic ? 'غير مضبوط' : 'Not set'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-              {expiryReminderFeedback && (
-                <p className="text-[11px] font-bold text-emerald-800">{expiryReminderFeedback}</p>
-              )}
+
+              {/* Order Notification Delivery & Failure Logs Table */}
+              <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 text-slate-700" />
+                      <span>
+                        {isArabic
+                          ? 'سجل إشعارات الطلبات للمطاعم (Web Push والبريد الاحتياطي):'
+                          : 'Restaurant Order Notification Logs (Web Push & Email Fallback):'}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-800 border border-red-200">
+                      {isArabic ? 'فاشلة: ' : 'Failed: '}
+                      {notifLogs.filter((l) => l.status === 'failed').length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setNotifLogsFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border cursor-pointer ${
+                        notifLogsFilter === 'all'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {isArabic ? `الكل (${notifLogs.length})` : `All (${notifLogs.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNotifLogsFilter('failed')}
+                      className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border cursor-pointer ${
+                        notifLogsFilter === 'failed'
+                          ? 'bg-red-700 text-white border-red-700'
+                          : 'bg-white text-red-700 border-red-200'
+                      }`}
+                    >
+                      {isArabic
+                        ? `الفاشلة فقط (${notifLogs.filter((l) => l.status === 'failed').length})`
+                        : `Failures Only (${notifLogs.filter((l) => l.status === 'failed').length})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={notifLogsLoading}
+                      onClick={() => void handleRefreshNotificationLogs()}
+                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-[10.5px] cursor-pointer disabled:opacity-50"
+                    >
+                      {notifLogsLoading ? '...' : isArabic ? 'تحديث' : 'Refresh'}
+                    </button>
+                  </div>
+                </div>
+
+                {(() => {
+                  const visibleLogs =
+                    notifLogsFilter === 'failed'
+                      ? notifLogs.filter((l) => l.status === 'failed')
+                      : notifLogs;
+                  if (visibleLogs.length === 0) {
+                    return (
+                      <div className="p-3 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-500 text-center">
+                        {notifLogsFilter === 'failed'
+                          ? isArabic
+                            ? 'لا توجد محاولات إشعار فاشلة مسجلة حالياً.'
+                            : 'No failed notification delivery attempts logged.'
+                          : isArabic
+                            ? 'لا توجد محاولات إرسال إشعارات طلبات مسجلة بعد.'
+                            : 'No order notification delivery attempts logged yet.'}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                      <table className="w-full text-[11px] text-start">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[10px] text-slate-600 font-bold uppercase">
+                          <tr>
+                            <th className="px-2.5 py-2">{isArabic ? 'الطلب' : 'Order'}</th>
+                            <th className="px-2.5 py-2">{isArabic ? 'المطعم' : 'Restaurant'}</th>
+                            <th className="px-2.5 py-2">{isArabic ? 'القناة' : 'Channel'}</th>
+                            <th className="px-2.5 py-2">{isArabic ? 'الحالة' : 'Status'}</th>
+                            <th className="px-2.5 py-2">{isArabic ? 'التفاصيل' : 'Details'}</th>
+                            <th className="px-2.5 py-2">{isArabic ? 'الوقت' : 'Time'}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {visibleLogs.slice(0, 30).map((log) => (
+                            <tr key={log.id} className={log.status === 'failed' ? 'bg-red-50/40' : ''}>
+                              <td className="px-2.5 py-2 font-mono font-bold text-slate-900">
+                                {log.orderCode || log.orderId || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 font-semibold text-slate-800">
+                                {log.merchantName || log.merchantId}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono text-[10px] text-slate-700">
+                                {log.channel === 'web_push' ? 'Web Push' : 'Email Fallback'}
+                              </td>
+                              <td className="px-2.5 py-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                    log.status === 'sent'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : log.status === 'failed'
+                                        ? 'bg-red-100 text-red-800'
+                                        : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {log.status}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-2 text-slate-700 max-w-[260px] break-words">
+                                {log.reason || log.recipient || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono text-[10px] text-slate-500 whitespace-nowrap">
+                                {new Date(log.createdAt).toLocaleString(isArabic ? 'ar-AE' : 'en-GB')}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
 
             {/* Production Protection, Services & Security Logs Card (08, 09, 10, 13) */}
@@ -3738,19 +4182,19 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px]">
                   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500 text-[10px]">{isArabic ? 'الإيميلات التلقائية (Resend)' : 'Transactional Email'}</div>
+                    <div className="text-slate-500 text-[10px]">{isArabic ? 'البريد الإلكتروني (التحقق والاحتياطي)' : 'Email (Verify & Fallback)'}</div>
                     <div className={`font-bold mt-0.5 ${opsStatus.services.emailConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
                       {opsStatus.services.emailConfigured
                         ? (isArabic ? 'مفعّل ✓' : 'Active ✓')
-                        : (isArabic ? 'اختياري (غير مضبوط)' : 'Optional (Not Set)')}
+                        : (isArabic ? 'غير مضبوط بعد' : 'Not Configured')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500 text-[10px]">{isArabic ? 'إشعارات واتساب (Meta)' : 'WhatsApp Alerts'}</div>
-                    <div className={`font-bold mt-0.5 ${opsStatus.services.whatsappConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {opsStatus.services.whatsappConfigured
+                    <div className="text-slate-500 text-[10px]">{isArabic ? 'إشعارات المطاعم (Web Push)' : 'Web Push (VAPID)'}</div>
+                    <div className={`font-bold mt-0.5 ${opsStatus.services.webPushConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      {opsStatus.services.webPushConfigured
                         ? (isArabic ? 'مفعّل ✓' : 'Active ✓')
-                        : (isArabic ? 'اختياري (غير مضبوط)' : 'Optional (Not Set)')}
+                        : (isArabic ? 'غير مضبوط بعد' : 'Not Configured')}
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">

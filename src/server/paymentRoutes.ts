@@ -17,22 +17,14 @@ import {
 import {
   activateMerchantSubscription,
   getAllMerchantPartners,
-  getMerchantContactForAlert,
   getPlatformSettings,
   markMerchantSubscriptionExpired,
   setMerchantAutoRenew,
 } from './financeService.ts';
-import {
-  isWhatsAppCloudConfigured,
-  sendAdminTestWhatsAppMessage,
-  sendMerchantSubscriptionExpiryWhatsAppAlert,
-} from './whatsappService.ts';
 import { getServerOrder } from './orderService.ts';
 import { requireAdminAuth, requireMerchantOrAdminAuth } from './adminAuth.ts';
 import type { RequestWithRawBody } from './app.ts';
 import type { SubscriptionTierId } from '../config/platformConfig.ts';
-
-const expiryAlertDedup = new Set<string>();
 
 const router = express.Router();
 
@@ -557,41 +549,8 @@ router.post('/subscription-cancel', requireMerchantOrAdminAuth, async (req, res)
 });
 
 /**
- * 14. POST /api/payments/whatsapp-test (Admin Only)
- * Sends a real verification WhatsApp message via Meta Cloud API to test store auto-alerts.
- */
-router.post('/whatsapp-test', requireAdminAuth, async (req, res) => {
-  try {
-    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
-    if (!phone || phone.length > 32) {
-      return res.status(400).json({
-        success: false,
-        configured: isWhatsAppCloudConfigured(),
-        error: 'يرجى إدخال رقم واتساب صحيح للتجربة (مثال: 0501234567 أو +971501234567).',
-      });
-    }
-    const result = await sendAdminTestWhatsAppMessage(phone);
-    if (!result.sent) {
-      return res.status(result.configured ? 400 : 200).json({
-        success: false,
-        ...result,
-        error: result.reason,
-      });
-    }
-    return res.status(200).json({
-      success: true,
-      ...result,
-      message: 'تم إرسال رسالة الواتساب التجريبية بنجاح! تأكدي من وصولها على الهاتف الآن.',
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ success: false, error: msg });
-  }
-});
-
-/**
- * 15. POST /api/payments/subscription-check-expiry (Merchant or Admin)
- * Checks if the store's 30-day monthly period has expired; marks status expired and sends a one-time WhatsApp reminder.
+ * 14. POST /api/payments/subscription-check-expiry (Merchant or Admin)
+ * Checks if the store's 30-day monthly period has expired and marks status expired if so.
  */
 router.post('/subscription-check-expiry', requireMerchantOrAdminAuth, async (req, res) => {
   try {
@@ -634,23 +593,6 @@ router.post('/subscription-check-expiry', requireMerchantOrAdminAuth, async (req
       if (marked) updatedMerchant = marked;
     }
 
-    if (expired || expiringSoon) {
-      const dedupKey = `${resolvedMerchantId}:${partner.subscriptionRenewsAt}:${expired ? 'expired' : 'soon'}`;
-      if (!expiryAlertDedup.has(dedupKey)) {
-        expiryAlertDedup.add(dedupKey);
-        const contact = await getMerchantContactForAlert(resolvedMerchantId);
-        if (contact?.phone) {
-          void sendMerchantSubscriptionExpiryWhatsAppAlert({
-            merchantPhone: contact.phone,
-            merchantNameAr: contact.nameAr || partner.nameAr || partner.name,
-            tierName: partner.subscriptionTier,
-            expired,
-            daysRemaining,
-          });
-        }
-      }
-    }
-
     return res.status(200).json({
       success: true,
       hasSubscription: true,
@@ -658,63 +600,6 @@ router.post('/subscription-check-expiry', requireMerchantOrAdminAuth, async (req
       expiringSoon,
       daysRemaining,
       merchant: updatedMerchant,
-    });
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return res.status(500).json({ success: false, error: msg });
-  }
-});
-
-/**
- * 16. POST /api/payments/subscription-send-expiry-alerts (Admin Only)
- * Scans all partner stores whose monthly subscription has expired or expires within 3 days and sends WhatsApp alerts.
- */
-router.post('/subscription-send-expiry-alerts', requireAdminAuth, async (_req, res) => {
-  try {
-    const partners = getAllMerchantPartners();
-    let checked = 0;
-    let notified = 0;
-    let expiredCount = 0;
-
-    for (const partner of partners) {
-      if (!partner.subscriptionTier || partner.subscriptionTier === 'custom' || !partner.subscriptionRenewsAt) {
-        continue;
-      }
-      checked += 1;
-      const expiresMs = Date.parse(partner.subscriptionRenewsAt);
-      if (!Number.isFinite(expiresMs)) continue;
-
-      const diffMs = expiresMs - Date.now();
-      const daysRemaining = Math.ceil(diffMs / (24 * 60 * 60 * 1000));
-      const expired = diffMs <= 0;
-      const expiringSoon = !expired && daysRemaining <= 3;
-
-      if (expired) {
-        expiredCount += 1;
-        await markMerchantSubscriptionExpired(partner.id);
-      }
-
-      if (expired || expiringSoon) {
-        const contact = await getMerchantContactForAlert(partner.id);
-        if (contact?.phone) {
-          const result = await sendMerchantSubscriptionExpiryWhatsAppAlert({
-            merchantPhone: contact.phone,
-            merchantNameAr: contact.nameAr || partner.nameAr || partner.name,
-            tierName: partner.subscriptionTier,
-            expired,
-            daysRemaining,
-          });
-          if (result.sent) notified += 1;
-        }
-      }
-    }
-
-    return res.status(200).json({
-      success: true,
-      configured: isWhatsAppCloudConfigured(),
-      checked,
-      expiredCount,
-      notified,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

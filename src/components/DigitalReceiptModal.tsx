@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   Coins,
   Lock,
+  QrCode,
 } from 'lucide-react';
 import { Order, Language } from '../types';
 import { translations } from '../translations';
@@ -217,6 +218,28 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             </span>
           </div>
 
+          {/* 4-Digit Pickup Number, Exact Timestamp & Important Warning */}
+          <div className="p-4 bg-amber-50/70 border border-amber-300 rounded-2xl text-center space-y-2">
+            <span className="text-[10px] uppercase font-bold text-amber-900 tracking-wider block">
+              {isArabic ? 'رقم الاستلام (الرقم المكون من 4 أرقام):' : '4-Digit Pickup Number:'}
+            </span>
+            <span className="font-metric font-black text-3xl text-[#9E1B28] tracking-widest block">
+              #{order.pickupCode || order.code || '4829'}
+            </span>
+            <div className="text-[11px] text-slate-700 font-bold flex items-center justify-center gap-2 font-metric">
+              <span>🕒 {isArabic ? 'وقت الطلب:' : 'Ordered at:'}</span>
+              <span>
+                {new Date(order.createdAt).toLocaleTimeString(isArabic ? 'ar-AE' : 'en-US', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </div>
+            <p className="text-[10px] text-red-700 font-extrabold bg-red-50 p-2 rounded-lg border border-red-200 leading-snug">
+              {isArabic ? '⚠️ صورة الفاتورة هذه مهمة جداً لاستلام الطلب من المطعم' : '⚠️ This receipt image is essential for order pickup'}
+            </p>
+          </div>
+
           {/* Refund Banner if Refunded */}
           {isRefunded && (
             <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-900 font-bold flex items-center gap-2">
@@ -327,9 +350,13 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
 
             <div className="flex justify-between text-sm font-extrabold text-[#0F172A] pt-2 border-t border-slate-200">
               <span>
-                {isArabic
-                  ? 'الإجمالي المدفوع (شامل 5% ض.ق.م):'
-                  : 'Total Paid (Incl. 5% VAT):'}
+                {order.paymentMethod === 'pickup_cash'
+                  ? isArabic
+                    ? 'الإجمالي المطلوب عند الاستلام (شامل 5% ض.ق.م):'
+                    : 'Total Payable on Collection (Incl. 5% VAT):'
+                  : isArabic
+                    ? 'الإجمالي المدفوع (شامل 5% ض.ق.م):'
+                    : 'Total Paid (Incl. 5% VAT):'}
               </span>
               <span className="text-[#DC2626] font-black">
                 {formatFilsToAedString(totalFils)} {t.currency}
@@ -337,12 +364,36 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             </div>
 
             <div className="flex justify-between text-[11px] text-slate-500 pt-1">
+              <span>{isArabic ? 'طريقة الاستلام:' : 'Fulfillment:'}</span>
+              <span className="font-bold text-[#0F172A]">
+                {order.fulfillmentType === 'delivery'
+                  ? isArabic
+                    ? '🚚 توصيل مباشر من المطعم'
+                    : '🚚 Direct Restaurant Delivery'
+                  : isArabic
+                    ? '🏪 استلام مباشر من المطعم'
+                    : '🏪 Direct Pickup at Restaurant'}
+              </span>
+            </div>
+
+            {order.fulfillmentType === 'delivery' && order.deliveryAddress && (
+              <div className="flex justify-between gap-2 text-[11px] text-slate-500">
+                <span className="shrink-0">{isArabic ? 'عنوان التوصيل:' : 'Delivery Address:'}</span>
+                <span className="font-semibold text-[#0F172A] text-end">{order.deliveryAddress}</span>
+              </div>
+            )}
+
+            <div className="flex justify-between text-[11px] text-slate-500 pt-1">
               <span>{isArabic ? 'طريقة الدفع:' : 'Payment Method:'}</span>
               <span className="font-bold text-[#0F172A]">
                 {order.paymentMethod === 'pickup_cash'
-                  ? isArabic
-                    ? '💵 نقداً عند الاستلام من المطعم'
-                    : '💵 Cash on Pickup at Restaurant'
+                  ? order.fulfillmentType === 'delivery'
+                    ? isArabic
+                      ? '💵 / 💳 الدفع لمندوب المطعم (كاش أو بطاقة)'
+                      : '💵 / 💳 Pay Driver on Delivery (Cash/Card)'
+                    : isArabic
+                      ? '💵 / 💳 الدفع عند المطعم (كاش أو بطاقة)'
+                      : '💵 / 💳 Pay at Restaurant (Cash/Card)'
                   : order.paymentMethod === 'apple_pay'
                     ? ` Apple Pay (${order.paymentGateway || 'Ziina / Stripe UAE'})`
                     : `💳 ${isArabic ? 'بطاقة ائتمانية' : 'Card Payment'} (${order.paymentGateway || 'Ziina / Stripe UAE'})`}
@@ -382,6 +433,19 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Restaurant Phone Number & Small QR Code Card */}
+          <div className="p-3 bg-stone-50 border border-stone-200 rounded-xl flex items-center justify-between gap-3 text-[11px]">
+            <div>
+              <span className="text-slate-500 block mb-0.5">{isArabic ? 'رقم هاتف المطعم (للاستفسار):' : 'Restaurant Phone:'}</span>
+              <span className="font-metric font-bold text-[#0F172A] text-xs" dir="ltr">
+                {order.item.merchant.phone || '+971 50 411 6994'}
+              </span>
+            </div>
+            <div className="w-12 h-12 bg-white p-1 rounded-lg border border-stone-300 flex items-center justify-center shrink-0">
+              <QrCode className="w-full h-full text-stone-900" />
+            </div>
           </div>
 
           {/* Refund Policy & Trigger Section */}

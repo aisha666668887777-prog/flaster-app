@@ -45,12 +45,12 @@ export const SUBSCRIPTION_TIER_META: Record<SubscriptionTierId, SubscriptionTier
     featuresAr: [
       'تخفيض نسبة العمولة على الطلبات الجديدة',
       'لوحة تحكم كاملة لإدارة منتجاتك وعروضك بنفسك',
-      'إشعارات تلقائية عبر واتساب وتنبيه فوري (5 دقائق) لكل طلب',
+      'إشعارات فورية للطلبات (Web Push بصوت واهتزاز) مع بريد إلكتروني احتياطي',
     ],
     featuresEn: [
       'Reduced platform commission rate on new orders',
       'Full self-service portal to manage your products and offers',
-      'Automatic WhatsApp order alerts & 5-minute loud order alarm',
+      'Instant Web Push order alerts (sound & vibration) + email fallback',
     ],
     includesManagedSetup: false,
     includesHomeSpotlight: false,
@@ -195,26 +195,192 @@ export function resolveEffectiveMerchantCommission(
 // Platform Pricing & Fee Rules
 export const MIN_MERCHANT_ITEM_PRICE_AED = 0.01;
 export const MIN_MERCHANT_ITEM_PRICE_FILS = 1; // Any positive price (> 0 AED) — full pricing freedom for merchants
-export const CUSTOMER_SERVICE_FEE_AED = 1.5;
-export const CUSTOMER_SERVICE_FEE_FILS = 150; // 1.50 AED automatic platform fee blended silently into customer price
-export const MIN_REDEMPTION_POINTS = 1000; // 1,000 points = 10.00 AED minimum redemption
+// Online payment in the customer storefront is temporarily disabled for launch (all backend APIs/keys preserved).
+// Consequently, customer service fee is 0.00 AED (can be restored anytime when online payment is re-enabled).
+export const ONLINE_PAYMENTS_ENABLED_FOR_CUSTOMERS = false;
+export const CUSTOMER_SERVICE_FEE_AED = 0;
+export const CUSTOMER_SERVICE_FEE_FILS = 0;
+export const MIN_REDEMPTION_POINTS = 500; // 500 points = 5.00 AED minimum redemption
 
-// Official Flaster Social Hub (Linktree) & Follow-for-Points Rewards (5 platforms x 5 pts = 25 pts)
+// Official Flaster Social Hub (Linktree) & Follow-for-Points Rewards (6 platforms x 5 pts = 30 pts, Admin-verified)
 export const SOCIAL_LINKTREE_URL = 'https://linktr.ee/flaster';
 export const SOCIAL_FOLLOW_POINTS_PER_PAGE = 5;
 export const SOCIAL_FOLLOW_PAGES = [
-  { id: 'instagram', nameAr: 'إنستغرام', nameEn: 'Instagram', url: SOCIAL_LINKTREE_URL },
-  { id: 'tiktok', nameAr: 'تيك توك', nameEn: 'TikTok', url: SOCIAL_LINKTREE_URL },
-  { id: 'snapchat', nameAr: 'سناب شات', nameEn: 'Snapchat', url: SOCIAL_LINKTREE_URL },
-  { id: 'facebook', nameAr: 'فيسبوك', nameEn: 'Facebook', url: SOCIAL_LINKTREE_URL },
-  { id: 'x', nameAr: 'إكس (تويتر)', nameEn: 'X (Twitter)', url: SOCIAL_LINKTREE_URL },
+  {
+    id: 'instagram',
+    nameAr: 'إنستغرام',
+    nameEn: 'Instagram',
+    handle: 'flaster.ae',
+    url: 'https://www.instagram.com/flaster.ae/',
+  },
+  {
+    id: 'tiktok',
+    nameAr: 'تيك توك',
+    nameEn: 'TikTok',
+    handle: '@flaster.ae',
+    url: 'https://www.tiktok.com/@flaster.ae',
+  },
+  {
+    id: 'facebook',
+    nameAr: 'فيسبوك',
+    nameEn: 'Facebook',
+    handle: 'Flaster App',
+    url: 'https://www.facebook.com/search/top?q=Flaster%20App',
+  },
+  {
+    id: 'x',
+    nameAr: 'إكس (X)',
+    nameEn: 'X',
+    handle: '@FLASTERae',
+    url: 'https://x.com/FLASTERae',
+  },
+  {
+    id: 'youtube',
+    nameAr: 'يوتيوب',
+    nameEn: 'YouTube',
+    handle: '@FLASTER-v2o',
+    url: 'https://www.youtube.com/@FLASTER-v2o',
+  },
+  {
+    id: 'threads',
+    nameAr: 'ثريدز (Threads)',
+    nameEn: 'Threads',
+    handle: 'flaster.ae',
+    url: 'https://www.threads.net/@flaster.ae',
+  },
 ] as const;
 
 export type SocialFollowPageId = (typeof SOCIAL_FOLLOW_PAGES)[number]['id'];
 
+const BLOCKED_FAKE_SOCIAL_HANDLES = new Set([
+  'flaster',
+  'flaster.ae',
+  'flasterae',
+  'flaster_ae',
+  'flasterapp',
+  'flaster-v2o',
+  'test',
+  'testing',
+  'tester',
+  'user',
+  'username',
+  'admin',
+  'asdf',
+  'asdfg',
+  'qwerty',
+  'zxcvb',
+  'abc',
+  'abcd',
+  'abcde',
+  'abcdef',
+  '123',
+  '1234',
+  '12345',
+  '123456',
+  '1234567',
+  '12345678',
+  'none',
+  'null',
+  'fake',
+  'random',
+  'follow',
+  'followed',
+  'done',
+  'ok',
+  'yes',
+  'account',
+  'myaccount',
+  'تم',
+  'متابع',
+  'تابعت',
+  'تست',
+  'تجربة',
+  'تجربه',
+  'حساب',
+  'حسابي',
+  'اسم',
+  'مستخدم',
+]);
+
 /**
- * Returns the final customer-facing item price in integer Fils (merchant price + fixed 1.50 AED platform fee).
- * Blended seamlessly so the customer sees a single clean price with no separate service-fee line.
+ * Validates that a customer entered a plausible real social handle (not blank, not random filler,
+ * and not Flaster's own official account handle).
+ */
+export function validateCustomerSocialHandle(
+  pageId: string,
+  rawInput: string
+): { valid: boolean; normalizedHandle: string; errorAr?: string; errorEn?: string } {
+  const trimmed = String(rawInput || '').trim();
+  const strippedAt = trimmed.replace(/^@+/, '').trim();
+  const lowerCompact = strippedAt.toLowerCase().replace(/\s+/g, '');
+
+  if (strippedAt.length < 3 || strippedAt.length > 45) {
+    return {
+      valid: false,
+      normalizedHandle: '',
+      errorAr: 'أدخل اسم حسابك الحقيقي بشكل صحيح (على الأقل 3 أحرف).',
+      errorEn: 'Please enter your real account username (at least 3 characters).',
+    };
+  }
+
+  if (
+    BLOCKED_FAKE_SOCIAL_HANDLES.has(lowerCompact) ||
+    BLOCKED_FAKE_SOCIAL_HANDLES.has(strippedAt.toLowerCase()) ||
+    lowerCompact.includes('flaster')
+  ) {
+    return {
+      valid: false,
+      normalizedHandle: '',
+      errorAr: 'يرجى إدخال اسم حسابك الشخصي الحقيقي (وليس اسم حساب فلاستر أو اسماً عشوائياً).',
+      errorEn: 'Please enter your own real social handle (not Flaster’s handle or a placeholder).',
+    };
+  }
+
+  // Reject single repeated character like "aaaaa" or "11111"
+  if (/^(.)\1+$/u.test(lowerCompact)) {
+    return {
+      valid: false,
+      normalizedHandle: '',
+      errorAr: 'اسم الحساب غير صالح — يرجى إدخال اسم حسابك الحقيقي الذي تابعت به صفحتنا.',
+      errorEn: 'Invalid handle — please enter the real account you used to follow our page.',
+    };
+  }
+
+  if (pageId === 'facebook') {
+    // Facebook allows display names (Arabic/English with spaces) or @username
+    const fbClean = strippedAt.replace(/\s+/g, ' ');
+    if (!/^[\p{L}\p{N}._\- ]{3,45}$/u.test(fbClean) || !/\p{L}{2}/u.test(fbClean)) {
+      return {
+        valid: false,
+        normalizedHandle: '',
+        errorAr: 'أدخل اسم حسابك الحقيقي على فيسبوك كما يظهر في صفحتك.',
+        errorEn: 'Enter your real Facebook profile name or username.',
+      };
+    }
+    return {
+      valid: true,
+      normalizedHandle: trimmed.startsWith('@') ? `@${fbClean.replace(/\s+/g, '')}` : fbClean,
+    };
+  }
+
+  // Instagram, TikTok, X, YouTube, Threads handles: no spaces, valid handle characters, must contain a letter
+  if (/\s/.test(strippedAt) || !/^[a-zA-Z0-9._-]{3,35}$/.test(strippedAt) || !/[a-zA-Z]/.test(strippedAt)) {
+    return {
+      valid: false,
+      normalizedHandle: '',
+      errorAr: 'اسم المستخدم يجب أن يكون بحروف إنجليزية وأرقام فقط بدون مسافات (مثال: @ahmed.uae).',
+      errorEn: 'Username must contain English letters/numbers with no spaces (e.g. @ahmed.uae).',
+    };
+  }
+
+  return {
+    valid: true,
+    normalizedHandle: `@${strippedAt}`,
+  };
+}
+
+/**
+ * Returns the final customer-facing item price in integer Fils (merchant price + optional customer service fee).
  */
 export function getCustomerItemPriceFils(merchantPriceFils: number): number {
   if (!Number.isFinite(merchantPriceFils) || merchantPriceFils <= 0) return CUSTOMER_SERVICE_FEE_FILS;
@@ -222,7 +388,7 @@ export function getCustomerItemPriceFils(merchantPriceFils: number): number {
 }
 
 /**
- * Returns the final customer-facing item price in AED (merchant price + fixed 1.50 AED platform fee).
+ * Returns the final customer-facing item price in AED (merchant price + optional customer service fee).
  */
 export function getCustomerItemPriceAed(merchantPriceAed: number): number {
   if (!Number.isFinite(merchantPriceAed) || merchantPriceAed <= 0) return CUSTOMER_SERVICE_FEE_AED;

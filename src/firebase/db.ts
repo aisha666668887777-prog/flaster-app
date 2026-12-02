@@ -333,16 +333,32 @@ export interface SocialFollowClaimRecord {
   id: string;
   customerId: string;
   customerName?: string;
-  pageId: 'instagram' | 'tiktok' | 'snapchat' | 'facebook' | 'x';
+  pageId: 'instagram' | 'tiktok' | 'snapchat' | 'facebook' | 'x' | 'youtube' | 'threads';
   handle: string;
   pointsAwarded: 5;
-  status: 'active' | 'revoked';
+  status: 'pending' | 'active' | 'rejected' | 'revoked';
   claimedAt: string;
+  reviewedAt?: string;
   revokedAt?: string;
   updatedAt: string;
 }
 
-const VALID_SOCIAL_PAGE_IDS = ['instagram', 'tiktok', 'snapchat', 'facebook', 'x'] as const;
+const VALID_SOCIAL_PAGE_IDS = [
+  'instagram',
+  'tiktok',
+  'snapchat',
+  'facebook',
+  'x',
+  'youtube',
+  'threads',
+] as const;
+
+function normalizeSocialClaimStatus(status: unknown): SocialFollowClaimRecord['status'] {
+  if (status === 'pending' || status === 'active' || status === 'rejected' || status === 'revoked') {
+    return status;
+  }
+  return 'pending';
+}
 
 function sanitizeSocialPages(pages?: unknown): string[] {
   if (!Array.isArray(pages)) return [];
@@ -541,12 +557,15 @@ export async function saveSocialFollowClaimToFirestore(
       pageId: claim.pageId,
       handle: claim.handle.trim().slice(0, 64),
       pointsAwarded: 5,
-      status: claim.status === 'revoked' ? 'revoked' : 'active',
+      status: normalizeSocialClaimStatus(claim.status),
       claimedAt: (claim.claimedAt || new Date().toISOString()).slice(0, 64),
       updatedAt: (claim.updatedAt || new Date().toISOString()).slice(0, 64),
     };
     if (claim.customerName && claim.customerName.trim()) {
       payload.customerName = claim.customerName.trim().slice(0, 120);
+    }
+    if (claim.reviewedAt) {
+      payload.reviewedAt = claim.reviewedAt.slice(0, 64);
     }
     if (claim.revokedAt) {
       payload.revokedAt = claim.revokedAt.slice(0, 64);
@@ -588,8 +607,9 @@ export function subscribeToCustomerSocialClaims(
               pageId: data.pageId,
               handle: typeof data.handle === 'string' ? data.handle : '',
               pointsAwarded: 5,
-              status: data.status === 'revoked' ? 'revoked' : 'active',
+              status: normalizeSocialClaimStatus(data.status),
               claimedAt: typeof data.claimedAt === 'string' ? data.claimedAt : new Date().toISOString(),
+              reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : undefined,
               revokedAt: typeof data.revokedAt === 'string' ? data.revokedAt : undefined,
               updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
             });
@@ -608,7 +628,7 @@ export function subscribeToCustomerSocialClaims(
 }
 
 /**
- * Subscribes to ALL social follow verification claims for the Admin audit & unfollow deduction console.
+ * Subscribes to ALL social follow verification claims for the Admin verification, approval, & unfollow deduction console.
  */
 export function subscribeToAllSocialFollowClaims(
   onUpdate: (claims: SocialFollowClaimRecord[]) => void
@@ -629,14 +649,26 @@ export function subscribeToAllSocialFollowClaims(
               pageId: data.pageId,
               handle: typeof data.handle === 'string' ? data.handle : '',
               pointsAwarded: 5,
-              status: data.status === 'revoked' ? 'revoked' : 'active',
+              status: normalizeSocialClaimStatus(data.status),
               claimedAt: typeof data.claimedAt === 'string' ? data.claimedAt : new Date().toISOString(),
+              reviewedAt: typeof data.reviewedAt === 'string' ? data.reviewedAt : undefined,
               revokedAt: typeof data.revokedAt === 'string' ? data.revokedAt : undefined,
               updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
             });
           }
         });
-        claims.sort((a, b) => Date.parse(b.claimedAt) - Date.parse(a.claimedAt));
+        // Show pending claims first so Admin can approve/reject them immediately
+        const statusOrder: Record<SocialFollowClaimRecord['status'], number> = {
+          pending: 0,
+          active: 1,
+          rejected: 2,
+          revoked: 3,
+        };
+        claims.sort((a, b) => {
+          const diff = statusOrder[a.status] - statusOrder[b.status];
+          if (diff !== 0) return diff;
+          return Date.parse(b.claimedAt) - Date.parse(a.claimedAt);
+        });
         onUpdate(claims);
       },
       (err) => {
@@ -649,7 +681,104 @@ export function subscribeToAllSocialFollowClaims(
 }
 
 /**
- * Admin Action: Marks a social follow claim as revoked (unfollowed), deducts 5 points from the customer's
+ * Admin Action: Approves a pending social follow claim AFTER verifying the user actually followed
+ * the official Flaster account, then awards +5 points to the customer's wallet & writes the ledger transaction.
+ */
+export async function approveSocialFollowClaimInFirestore(
+  claim: SocialFollowClaimRecord
+): Promise<{ success: boolean; newPointsBalance?: number }> {
+  if (!auth.currentUser) return { success: false };
+
+  const nowIso = new Date().toISOString();
+  const expiryIso = new Date(Date.now() + 120 * 24 * 60 * 60 * 1000).toISOString();
+  try {
+    const walletRef = doc(db, 'wallets', claim.customerId);
+    const walletSnap = await getDoc(walletRef);
+    const existing = walletSnap.exists() ? walletSnap.data() : null;
+    const currentPages = sanitizeSocialPages(existing?.claimedSocialPages);
+    const alreadyCredited = currentPages.includes(claim.pageId);
+    const currentPoints =
+      typeof existing?.availablePoints === 'number' ? Math.round(existing.availablePoints) : 0;
+    const nextPoints = alreadyCredited ? currentPoints : currentPoints + 5;
+    const currentEarned =
+      typeof existing?.totalEarnedPoints === 'number' ? Math.round(existing.totalEarnedPoints) : currentPoints;
+    const nextPages = Array.from(new Set([...currentPages, claim.pageId]));
+
+    await saveSocialFollowClaimToFirestore({
+      ...claim,
+      status: 'active',
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    await saveCustomerWalletToFirestore({
+      customerId: claim.customerId,
+      customerName: typeof existing?.customerName === 'string' ? existing.customerName : claim.customerName,
+      availablePoints: nextPoints,
+      totalEarnedPoints: alreadyCredited ? currentEarned : currentEarned + 5,
+      totalRedeemedPoints:
+        typeof existing?.totalRedeemedPoints === 'number' ? Math.round(existing.totalRedeemedPoints) : 0,
+      totalExpiredPoints:
+        typeof existing?.totalExpiredPoints === 'number' ? Math.round(existing.totalExpiredPoints) : 0,
+      welcomeBonusClaimed: Boolean(existing?.welcomeBonusClaimed),
+      completedOrdersCount:
+        typeof existing?.completedOrdersCount === 'number' ? Math.round(existing.completedOrdersCount) : 0,
+      claimedSocialPages: nextPages,
+      lastDailyLoginDate:
+        typeof existing?.lastDailyLoginDate === 'string' ? existing.lastDailyLoginDate : undefined,
+      nextExpirationDate:
+        typeof existing?.nextExpirationDate === 'string' ? existing.nextExpirationDate : expiryIso,
+      updatedAt: nowIso,
+    });
+
+    if (!alreadyCredited) {
+      await saveLoyaltyTransactionToFirestore({
+        id: `TXN-SOCIAL-APPROVED-${claim.pageId}-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+        customerId: claim.customerId,
+        type: 'social_follow',
+        points: 5,
+        equivalentFils: 5,
+        equivalentAed: 0.05,
+        note: `مكافأة متابعة موثّقة (${claim.pageId}) — حساب ${claim.handle} (+5 نقاط)`,
+        status: 'COMPLETED',
+        createdAt: nowIso,
+        expiryDate: expiryIso,
+      });
+    }
+
+    return { success: true, newPointsBalance: nextPoints };
+  } catch (err) {
+    console.warn('[Firestore] Failed approving social follow claim:', err instanceof Error ? err.message : err);
+    return { success: false };
+  }
+}
+
+/**
+ * Admin Action: Rejects a pending social follow claim when the customer did not actually follow
+ * the official Flaster account (0 points awarded).
+ */
+export async function rejectSocialFollowClaimInFirestore(
+  claim: SocialFollowClaimRecord
+): Promise<{ success: boolean }> {
+  if (!auth.currentUser) return { success: false };
+
+  const nowIso = new Date().toISOString();
+  try {
+    await saveSocialFollowClaimToFirestore({
+      ...claim,
+      status: 'rejected',
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+    });
+    return { success: true };
+  } catch (err) {
+    console.warn('[Firestore] Failed rejecting social follow claim:', err instanceof Error ? err.message : err);
+    return { success: false };
+  }
+}
+
+/**
+ * Admin Action: Marks an already-approved social follow claim as revoked (unfollowed), deducts 5 points from the customer's
  * Firestore wallet, removes the platform from claimedSocialPages, and writes a -5 deduction transaction.
  */
 export async function revokeSocialFollowClaimInFirestore(
@@ -772,6 +901,7 @@ export function subscribeToMerchantPartners(
                   ? data.subscriptionPaymentProvider
                   : undefined,
               isOpen: data.isOpen !== false,
+              offersDelivery: Boolean(data.offersDelivery ?? false),
               isVerified: Boolean(data.isVerified ?? true),
               totalSalesAed:
                 typeof data.totalSalesFils === 'number'
@@ -781,6 +911,11 @@ export function subscribeToMerchantPartners(
               activeListingsCount: data.activeListingsCount || 0,
               rating: data.rating || 4.9,
               phone: data.phone,
+              notificationEmail:
+                typeof data.notificationEmail === 'string' ? data.notificationEmail : undefined,
+              pushEnabled: Boolean(data.pushEnabled ?? false),
+              pushSubscriptionCount:
+                typeof data.pushSubscriptionCount === 'number' ? data.pushSubscriptionCount : 0,
               iban: data.iban,
               lat: typeof data.lat === 'number' ? data.lat : undefined,
               lng: typeof data.lng === 'number' ? data.lng : undefined,
@@ -1006,7 +1141,7 @@ export async function saveOrderToFirestore(order: Order, customerUid?: string): 
       customerId: auth.currentUser.uid || customerUid || order.customerId || 'anonymous',
       customerName: (order.customerName || 'Flaster Customer').slice(0, 120),
       customerPhone: (order.customerPhone || '+971500000000').slice(0, 32),
-      deliveryAddress: '',
+      deliveryAddress: (order.deliveryAddress || '').slice(0, 300),
       merchantId: order.item.merchant.id || order.item.merchant.name,
       subtotalFils: order.subtotalFils ?? Math.round(order.totalAed * 100),
       serviceFeeFils:
@@ -1017,7 +1152,7 @@ export async function saveOrderToFirestore(order: Order, customerUid?: string): 
       vatFils: order.vatFils ?? Math.round(((order.totalAed * 100) * 5) / 105),
       totalFils: order.totalFils ?? Math.round(order.totalAed * 100),
       status: order.workflowStatus || 'placed',
-      fulfillmentType: 'pickup',
+      fulfillmentType: order.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
       paymentMethod: order.paymentMethod,
       refundStatus: order.refundStatus || 'none',
       createdAt: order.createdAt || nowIso,
@@ -1063,6 +1198,7 @@ export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner):
       neighborhoodAr: merchant.neighborhoodAr,
       commissionPercent: merchant.commissionPercent,
       isOpen: merchant.isOpen !== false,
+      offersDelivery: Boolean(merchant.offersDelivery ?? false),
       isVerified: Boolean(merchant.isVerified),
       totalSalesAed: merchant.totalSalesAed || 0,
       totalSalesFils: merchant.totalSalesFils ?? Math.round((merchant.totalSalesAed || 0) * 100),
@@ -1074,6 +1210,11 @@ export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner):
     if (merchant.username) payload.username = merchant.username.slice(0, 80);
     if (typeof merchant.disabled === 'boolean') payload.disabled = merchant.disabled;
     if (merchant.phone) payload.phone = merchant.phone;
+    if (merchant.notificationEmail) payload.notificationEmail = merchant.notificationEmail;
+    if (typeof merchant.pushEnabled === 'boolean') payload.pushEnabled = merchant.pushEnabled;
+    if (typeof merchant.pushSubscriptionCount === 'number') {
+      payload.pushSubscriptionCount = merchant.pushSubscriptionCount;
+    }
     if (merchant.iban) payload.iban = merchant.iban;
     if (typeof merchant.lat === 'number') payload.lat = merchant.lat;
     if (typeof merchant.lng === 'number') payload.lng = merchant.lng;
@@ -1084,6 +1225,54 @@ export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner):
     await setDoc(doc(db, 'merchants', merchant.id), payload, { merge: true });
   } catch (err) {
     console.warn('[Firestore] Deferred merchant write (backend authoritative):', err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Updates a merchant's fallback notification email in Firestore /merchants/{merchantId}.
+ */
+export async function updateMerchantNotificationEmailInFirestore(
+  merchantId: string,
+  notificationEmail: string
+): Promise<boolean> {
+  try {
+    await setDoc(
+      doc(db, 'merchants', merchantId),
+      {
+        notificationEmail: notificationEmail.trim().toLowerCase(),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred merchant notification email write:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * Updates a merchant's cached Web Push enabled status in Firestore /merchants/{merchantId}.
+ */
+export async function updateMerchantPushStatusInFirestore(
+  merchantId: string,
+  pushEnabled: boolean,
+  pushSubscriptionCount: number
+): Promise<boolean> {
+  try {
+    await setDoc(
+      doc(db, 'merchants', merchantId),
+      {
+        pushEnabled: Boolean(pushEnabled),
+        pushSubscriptionCount: Math.max(0, Math.round(pushSubscriptionCount)),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred merchant push status write:', err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -1106,6 +1295,29 @@ export async function updateMerchantOpenStatusInFirestore(
     return true;
   } catch (err) {
     console.warn('[Firestore] Deferred merchant open-status write (backend authoritative):', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * Updates only a merchant's direct delivery availability in Firestore /merchants/{merchantId}.
+ */
+export async function updateMerchantDeliveryStatusInFirestore(
+  merchantId: string,
+  offersDelivery: boolean
+): Promise<boolean> {
+  try {
+    await setDoc(
+      doc(db, 'merchants', merchantId),
+      {
+        offersDelivery: Boolean(offersDelivery),
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred merchant delivery-status write (backend authoritative):', err instanceof Error ? err.message : err);
     return false;
   }
 }

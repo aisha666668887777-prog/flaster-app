@@ -635,35 +635,7 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 )}
 
-                {/* Official Website QR Code Button (https://flaster.ae) */}
-                {onOpenWebsiteQR && (
-                  <button
-                    type="button"
-                    {...bindTap(() => {
-                      setSidebarOpen(false);
-                      onOpenWebsiteQR();
-                    })}
-                    style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                    className="pwa-touch-btn w-full p-3 rounded-xl bg-[#FEF9E1] hover:bg-[#F4C430]/35 border border-[#F4C430] flex items-center justify-between text-[#2D2200] font-bold cursor-pointer transition-all"
-                  >
-                    <div className="flex items-center gap-3 pointer-events-none">
-                      <div className="w-8 h-8 rounded-lg bg-[#9E1B28] text-white flex items-center justify-center shrink-0">
-                        <QrCode className="w-4 h-4" />
-                      </div>
-                      <div className="text-start">
-                        <span className="block text-xs font-extrabold">
-                          {isArabic ? 'باركود QR لموقع فلاستر' : 'Flaster Website QR'}
-                        </span>
-                        <span className="block text-[10px] text-[#785A00] font-metric" dir="ltr">
-                          flaster.ae
-                        </span>
-                      </div>
-                    </div>
-                    <span className="text-[10px] px-2 py-1 rounded-md bg-[#9E1B28] text-white font-extrabold pointer-events-none">
-                      {isArabic ? 'مسح / تحميل' : 'Scan'}
-                    </span>
-                  </button>
-                )}
+
 
                 {/* Group 1: المعلومات والدعم */}
                 <div className="space-y-2">
@@ -747,6 +719,21 @@ export const Header: React.FC<HeaderProps> = ({
                       <Share2 className="w-4 h-4 text-purple-600 shrink-0 pointer-events-none" />
                       <span className="pointer-events-none">{isArabic ? 'حسابات التواصل الاجتماعي' : 'Social Media Accounts'}</span>
                     </a>
+
+                    {onOpenWebsiteQR && (
+                      <button
+                        type="button"
+                        {...bindTap(() => {
+                          setSidebarOpen(false);
+                          onOpenWebsiteQR();
+                        })}
+                        style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
+                        className="pwa-touch-btn w-full text-start px-4 py-3 flex items-center gap-3 hover:bg-amber-50/60 text-[#1C1917] font-semibold transition-colors cursor-pointer"
+                      >
+                        <QrCode className="w-4 h-4 text-[#9E1B28] shrink-0 pointer-events-none" />
+                        <span className="pointer-events-none">{isArabic ? 'QR موقع فلاستر' : 'Flaster Website QR'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

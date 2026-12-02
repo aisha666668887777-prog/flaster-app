@@ -76,7 +76,9 @@ export interface SurplusItem {
     addressAr: string;
     lat: number;
     lng: number;
+    phone?: string;
     isOpen?: boolean;
+    offersDelivery?: boolean;
   };
   category: Category;
   offerType?: OfferSection;
@@ -127,6 +129,12 @@ export interface CustomerProfile {
   name: string;
   phone: string;
   email: string;
+  phoneVerified?: boolean; // Explicitly false when phone is collected unverified
+  phoneVerifiedAt?: string;
+  emailVerified?: boolean;
+  emailVerifiedAt?: string;
+  verificationMethod?: 'email' | 'google';
+  verificationProof?: string;
   savedAddresses: UserAddress[];
   loyaltyPoints: number;
   welcomeBonusClaimed?: boolean;
@@ -229,18 +237,35 @@ export interface MerchantPartner {
   lastSubscriptionAmountAed?: number;
   subscriptionPaymentProvider?: 'ziina' | 'stripe' | 'sandbox' | 'admin';
   isOpen?: boolean; // Restaurant open/closed toggle controlled by merchant
+  offersDelivery?: boolean; // Optional per-store direct delivery toggle controlled by merchant
   isVerified: boolean;
   totalSalesAed: number;
   totalSalesFils?: number;
   activeListingsCount: number;
   rating: number;
   phone?: string;
+  notificationEmail?: string; // Fallback email for new order alerts
+  pushEnabled?: boolean; // Whether restaurant has >=1 active Web Push subscription
+  pushSubscriptionCount?: number;
   iban?: string;
   lat?: number;
   lng?: number;
   address?: string;
   addressAr?: string;
   avatar?: string;
+}
+
+export interface OrderNotificationLog {
+  id: string;
+  orderId: string;
+  orderCode: string;
+  merchantId: string;
+  merchantName: string;
+  channel: 'web_push' | 'email_fallback';
+  recipient?: string;
+  status: 'sent' | 'failed' | 'skipped';
+  reason?: string;
+  createdAt: string;
 }
 
 export interface MerchantAccountPublicInfo {

@@ -1,4 +1,6 @@
 import { adminDb, getPickupSecretPepper, timingSafeStringEqual } from './adminAuth.ts';
+import fs from 'fs';
+import path from 'path';
 import type {
   FirestoreSurplusItem,
   FulfillmentType,
@@ -136,6 +138,156 @@ export function getMerchantCatalogItems(merchantId?: string): SurplusItem[] {
   return all.filter((it) => it.merchant?.id === merchantId);
 }
 
+let cachedFirebaseWebConfig: { projectId: string; firestoreDatabaseId: string } | null | undefined;
+
+function getFirebaseRestConfig(): { projectId: string; firestoreDatabaseId: string } | null {
+  if (cachedFirebaseWebConfig !== undefined) return cachedFirebaseWebConfig;
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(configPath)) {
+      cachedFirebaseWebConfig = null;
+      return null;
+    }
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    if (raw.projectId && raw.firestoreDatabaseId) {
+      cachedFirebaseWebConfig = {
+        projectId: String(raw.projectId).trim(),
+        firestoreDatabaseId: String(raw.firestoreDatabaseId).trim(),
+      };
+      return cachedFirebaseWebConfig;
+    }
+  } catch {
+    // ignore
+  }
+  cachedFirebaseWebConfig = null;
+  return null;
+}
+
+function readFsFieldStr(fields: Record<string, Record<string, unknown>>, key: string, fallback = ''): string {
+  const f = fields[key];
+  if (!f) return fallback;
+  if (typeof f.stringValue === 'string') return f.stringValue;
+  return fallback;
+}
+
+function readFsFieldNum(fields: Record<string, Record<string, unknown>>, key: string, fallback = 0): number {
+  const f = fields[key];
+  if (!f) return fallback;
+  if (typeof f.integerValue === 'string' || typeof f.integerValue === 'number') {
+    const n = Number(f.integerValue);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  if (typeof f.doubleValue === 'number') {
+    return Number.isFinite(f.doubleValue) ? f.doubleValue : fallback;
+  }
+  return fallback;
+}
+
+function readFsFieldBool(fields: Record<string, Record<string, unknown>>, key: string, fallback = true): boolean {
+  const f = fields[key];
+  if (!f) return fallback;
+  if (typeof f.booleanValue === 'boolean') return f.booleanValue;
+  return fallback;
+}
+
+/**
+ * Authoritatively reads a publicly readable /surplus_items/{itemId} document via
+ * the official Firestore REST API when Firebase Admin IAM credentials are unavailable
+ * on Starter Tier / after a server restart.
+ */
+async function fetchSurplusItemFromFirestoreRest(
+  itemId: string
+): Promise<{ item: SurplusItem; status: string } | null> {
+  if (!/^[a-zA-Z0-9_\-+]{1,128}$/.test(itemId)) return null;
+  const cfg = getFirebaseRestConfig();
+  if (!cfg) return null;
+
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents/surplus_items/${encodeURIComponent(itemId)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+
+    const docJson = (await res.json()) as { fields?: Record<string, Record<string, unknown>> };
+    const fields = docJson.fields;
+    if (!fields) return null;
+
+    const discountedPriceFils = Math.max(1, Math.round(readFsFieldNum(fields, 'discountedPriceFils', 0)));
+    const originalPriceFils = Math.max(
+      discountedPriceFils,
+      Math.round(readFsFieldNum(fields, 'originalPriceFils', discountedPriceFils))
+    );
+    const stockRemaining = Math.max(0, Math.round(readFsFieldNum(fields, 'stockRemaining', 1)));
+    const status = readFsFieldStr(fields, 'status', 'active');
+    const titleAr = readFsFieldStr(fields, 'titleAr', 'صنف طعام طازج');
+    const titleEn = readFsFieldStr(fields, 'titleEn', titleAr);
+    const merchantId = readFsFieldStr(fields, 'merchantId', 'flaster-partner');
+    const merchantName = readFsFieldStr(fields, 'merchantName', 'Flaster Partner');
+    const merchantNameAr = readFsFieldStr(fields, 'merchantNameAr', merchantName);
+    const imageUrl = readFsFieldStr(fields, 'imageUrl', '');
+    const category = (readFsFieldStr(fields, 'category', 'restaurants_cafeterias') ||
+      'restaurants_cafeterias') as SurplusItem['category'];
+    const offerType = readFsFieldStr(fields, 'offerType', 'surplus') === 'discounted' ? 'discounted' : 'surplus';
+
+    const hydratedItem: SurplusItem = {
+      id: readFsFieldStr(fields, 'id', itemId),
+      title: { en: titleEn, ar: titleAr },
+      merchant: {
+        id: merchantId,
+        name: merchantName,
+        nameAr: merchantNameAr,
+        verified: true,
+        rating: 4.9,
+        reviewsCount: 1,
+        neighborhood: 'Ras Al Khaimah',
+        neighborhoodAr: 'رأس الخيمة',
+        distanceKm: 1.5,
+        avatar: imageUrl,
+        address: 'Ras Al Khaimah, UAE',
+        addressAr: 'رأس الخيمة، الإمارات',
+        lat: 25.7925,
+        lng: 55.9555,
+      },
+      category,
+      offerType,
+      imageUrl,
+      discountPercent:
+        originalPriceFils > 0
+          ? Math.round(((originalPriceFils - discountedPriceFils) / originalPriceFils) * 100)
+          : 0,
+      originalPrice: filsToAed(originalPriceFils),
+      discountedPrice: filsToAed(discountedPriceFils),
+      originalPriceFils,
+      discountedPriceFils,
+      stockRemaining,
+      pickupStart: readFsFieldStr(fields, 'pickupStart', '18:00'),
+      pickupEnd: readFsFieldStr(fields, 'pickupEnd', '22:00'),
+      pickupDate: (readFsFieldStr(fields, 'pickupDate', 'today') === 'tomorrow' ? 'tomorrow' : 'today'),
+      expiryTime: readFsFieldStr(fields, 'expiryTime', '') || undefined,
+      co2SavedKg: readFsFieldNum(fields, 'co2SavedKg', 2.5),
+      description: {
+        en: readFsFieldStr(fields, 'descriptionEn', ''),
+        ar: readFsFieldStr(fields, 'descriptionAr', ''),
+      },
+      possibleContents: { en: [], ar: [] },
+      allergens: [],
+      isHalal: readFsFieldBool(fields, 'isHalal', true),
+      tags: ['Flaster'],
+    };
+
+    // Cache in server memory so subsequent orders are instant
+    serverCatalogItems.set(hydratedItem.id, hydratedItem);
+    return { item: hydratedItem, status };
+  } catch {
+    return null;
+  }
+}
+
 function createEmptyFallbackItem(merchantId = 'flaster-partner'): SurplusItem {
   return {
     id: `fallback-${merchantId}`,
@@ -265,8 +417,8 @@ function toUiOrder(stored: StoredServerOrder): Order {
     pickupDate: stored.item?.pickupDate || 'today',
     status: isCancelled ? 'cancelled' : isCollected ? 'collected' : 'active',
     workflowStatus: wf,
-    fulfillmentType: 'pickup',
-    paymentMethod: stored.paymentMethod || 'apple_pay',
+    fulfillmentType: stored.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
+    paymentMethod: stored.paymentMethod || 'pickup_cash',
     paymentStatus: stored.paymentStatus,
     paymentTransactionId: stored.paymentTransactionId,
     paymentGateway: stored.paymentGateway,
@@ -363,9 +515,9 @@ export async function getAllOrdersSynced(filter?: {
             data.subscriptionTierAtOrder === 'custom'
               ? data.subscriptionTierAtOrder
               : undefined,
-          fulfillmentType: 'pickup',
+          fulfillmentType: data.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
           paymentMethod:
-            (data.paymentMethod as 'apple_pay' | 'credit_card' | 'pickup_cash') || 'apple_pay',
+            (data.paymentMethod as 'apple_pay' | 'credit_card' | 'pickup_cash') || 'pickup_cash',
           paymentStatus: data.paymentStatus as StoredServerOrder['paymentStatus'],
           paymentTransactionId: data.paymentTransactionId
             ? String(data.paymentTransactionId)
@@ -507,8 +659,8 @@ export async function validateAndProcessOrderRefund(params: {
           pointsRedeemed: Number(data.pointsRedeemed || 0),
           vatFils: Number(data.vatFils || 0),
           totalFils: Number(data.totalFils || 0),
-          fulfillmentType: 'pickup',
-          paymentMethod: data.paymentMethod || 'apple_pay',
+          fulfillmentType: data.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
+          paymentMethod: data.paymentMethod || 'pickup_cash',
           status: data.status || 'placed',
           workflowStatus: (data.workflowStatus || data.status || 'placed') as OrderWorkflowStatus,
           quantity: cachedOrder?.quantity || 1,
@@ -845,18 +997,23 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     customerId,
     customerName = 'Customer',
     customerPhone = '',
+    deliveryAddress: rawDeliveryAddress = '',
     merchantId,
     items,
-    paymentMethod = 'apple_pay',
+    fulfillmentType = 'pickup',
+    paymentMethod = 'pickup_cash',
     paymentStatus,
     paymentTransactionId,
     paymentGateway,
     idempotencyKey,
     pointsToRedeem = 0,
   } = params;
-  // Self-pickup ONLY across the entire platform (no delivery option)
-  const effectiveFulfillmentType: FulfillmentType = 'pickup';
-  const deliveryAddress = '';
+  const effectiveFulfillmentType: FulfillmentType =
+    fulfillmentType === 'delivery' ? 'delivery' : 'pickup';
+  const deliveryAddress =
+    effectiveFulfillmentType === 'delivery'
+      ? String(rawDeliveryAddress || '').trim().slice(0, 300)
+      : '';
 
   if (!customerId) throw new Error('customerId is mandatory');
   if (!merchantId) throw new Error('merchantId is mandatory');
@@ -975,12 +1132,28 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
       // Firestore Admin unavailable locally; fall back to authoritative server catalog
     }
 
-    const catalogItem = serverCatalogItems.get(itemId) || null;
-    if (!hasFirestoreDoc) {
+    let catalogItem = serverCatalogItems.get(itemId) || null;
+    if (!hasFirestoreDoc && !catalogItem) {
+      const restDoc = await fetchSurplusItemFromFirestoreRest(itemId);
+      if (restDoc) {
+        catalogItem = restDoc.item;
+        resolvedUnitFils = Math.round(
+          restDoc.item.discountedPriceFils ?? Math.round(restDoc.item.discountedPrice * 100)
+        );
+        resolvedTitleAr = restDoc.item.title.ar;
+        resolvedTitleEn = restDoc.item.title.en;
+        resolvedStock = inMemoryStockOverrides.has(itemId)
+          ? inMemoryStockOverrides.get(itemId)!
+          : restDoc.item.stockRemaining;
+        resolvedActive = restDoc.status === 'active' && resolvedStock > 0;
+      }
+    }
+
+    if (!hasFirestoreDoc && resolvedUnitFils === 0) {
       if (!catalogItem) {
         return {
           success: false,
-          error: `ITEM_NOT_FOUND: Surplus item ${itemId} does not exist in authoritative server catalog`,
+          error: `ITEM_NOT_FOUND: عذراً، لم يتم العثور على الصنف المطلوب (${itemId}). يرجى تحديث الصفحة والمحاولة مجدداً.`,
         };
       }
       resolvedUnitFils = Math.round(

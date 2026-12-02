@@ -17,8 +17,12 @@ import {
   resolveEffectiveMerchantCommission,
   validateCommissionRate,
 } from '../config/platformConfig.ts';
+import fs from 'fs';
+import path from 'path';
 import { INITIAL_MERCHANT_PARTNERS } from '../data/mockData.ts';
 import type { CommissionAuditLog, MerchantPartner } from '../types/index.ts';
+
+const NOTIFICATION_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export interface TransactionFinancialBreakdown {
   orderId: string;
@@ -174,11 +178,17 @@ void (async () => {
             typeof data.lastSubscriptionAmountAed === 'number' ? data.lastSubscriptionAmountAed : undefined,
           subscriptionPaymentProvider: data.subscriptionPaymentProvider,
           isOpen: data.isOpen !== false,
+          offersDelivery: Boolean(data.offersDelivery ?? false),
           isVerified: Boolean(data.isVerified ?? true),
           totalSalesAed: data.totalSalesAed || 0,
           activeListingsCount: data.activeListingsCount || 0,
           rating: data.rating || 4.9,
           phone: data.phone,
+          notificationEmail:
+            typeof data.notificationEmail === 'string' ? data.notificationEmail : undefined,
+          pushEnabled: Boolean(data.pushEnabled ?? false),
+          pushSubscriptionCount:
+            typeof data.pushSubscriptionCount === 'number' ? data.pushSubscriptionCount : 0,
           iban: data.iban,
         });
       }
@@ -390,49 +400,161 @@ export function isMerchantStoreOpen(merchantId: string): boolean {
   return merchantPartner.isOpen !== false;
 }
 
+async function fetchPublicMerchantFromFirestoreRest(
+  merchantId: string
+): Promise<Record<string, unknown> | null> {
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    if (!cfg.projectId) return null;
+    const dbId = cfg.firestoreDatabaseId || '(default)';
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/merchants/${encodeURIComponent(merchantId)}`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const json = (await res.json()) as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
+    if (!json.fields) return null;
+    return {
+      phone: json.fields.phone?.stringValue,
+      notificationEmail: json.fields.notificationEmail?.stringValue,
+      pushEnabled: json.fields.pushEnabled?.booleanValue,
+      nameAr: json.fields.nameAr?.stringValue,
+      name: json.fields.name?.stringValue,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Resolves a partner store's phone & name for automatic WhatsApp order notifications.
- * Checks in-memory registry first, then falls back to Firestore /merchants and /merchant_accounts.
+ * Resolves a partner store's fallback notification email, Web Push flag, and name for automatic order alerts.
+ * Checks in-memory registry first, then falls back to Firestore Admin SDK and public Firestore REST read.
  */
 export async function getMerchantContactForAlert(
   merchantId: string
-): Promise<{ phone?: string; nameAr?: string; name?: string } | null> {
+): Promise<{
+  phone?: string;
+  notificationEmail?: string;
+  pushEnabled?: boolean;
+  nameAr?: string;
+  name?: string;
+} | null> {
   if (!merchantId) return null;
   const cached = merchantCommissionsMap.get(merchantId);
-  if (cached?.phone && cached.phone.trim()) {
-    return { phone: cached.phone.trim(), nameAr: cached.nameAr, name: cached.name };
+  if (cached && cached.notificationEmail) {
+    return {
+      phone: cached.phone?.trim(),
+      notificationEmail: cached.notificationEmail.trim(),
+      pushEnabled: Boolean(cached.pushEnabled),
+      nameAr: cached.nameAr,
+      name: cached.name,
+    };
   }
 
   try {
     const merchantSnap = await adminDb.collection('merchants').doc(merchantId).get();
     if (merchantSnap.exists) {
       const data = merchantSnap.data() as Record<string, unknown>;
-      const phone = typeof data.phone === 'string' ? data.phone.trim() : '';
-      if (phone) {
-        return {
-          phone,
-          nameAr: typeof data.nameAr === 'string' ? data.nameAr : cached?.nameAr,
-          name: typeof data.name === 'string' ? data.name : cached?.name,
-        };
-      }
-    }
-    const accountSnap = await adminDb.collection('merchant_accounts').doc(merchantId).get();
-    if (accountSnap.exists) {
-      const data = accountSnap.data() as Record<string, unknown>;
-      const phone = typeof data.phone === 'string' ? data.phone.trim() : '';
-      if (phone) {
-        return {
-          phone,
-          nameAr: typeof data.nameAr === 'string' ? data.nameAr : cached?.nameAr,
-          name: typeof data.name === 'string' ? data.name : cached?.name,
-        };
-      }
+      return {
+        phone: typeof data.phone === 'string' ? data.phone.trim() : cached?.phone,
+        notificationEmail:
+          typeof data.notificationEmail === 'string'
+            ? data.notificationEmail.trim()
+            : cached?.notificationEmail,
+        pushEnabled: Boolean(data.pushEnabled ?? cached?.pushEnabled),
+        nameAr: typeof data.nameAr === 'string' ? data.nameAr : cached?.nameAr,
+        name: typeof data.name === 'string' ? data.name : cached?.name,
+      };
     }
   } catch {
-    // Firestore Admin unavailable locally
+    // Firestore Admin unavailable on Starter Tier; fall back to public REST read of /merchants/{id}
   }
 
-  return cached ? { phone: cached.phone, nameAr: cached.nameAr, name: cached.name } : null;
+  const restDoc = await fetchPublicMerchantFromFirestoreRest(merchantId);
+  if (restDoc) {
+    return {
+      phone: typeof restDoc.phone === 'string' ? restDoc.phone.trim() : cached?.phone,
+      notificationEmail:
+        typeof restDoc.notificationEmail === 'string'
+          ? restDoc.notificationEmail.trim()
+          : cached?.notificationEmail,
+      pushEnabled: Boolean(restDoc.pushEnabled ?? cached?.pushEnabled),
+      nameAr: typeof restDoc.nameAr === 'string' ? restDoc.nameAr : cached?.nameAr,
+      name: typeof restDoc.name === 'string' ? restDoc.name : cached?.name,
+    };
+  }
+
+  return cached
+    ? {
+        phone: cached.phone,
+        notificationEmail: cached.notificationEmail,
+        pushEnabled: Boolean(cached.pushEnabled),
+        nameAr: cached.nameAr,
+        name: cached.name,
+      }
+    : null;
+}
+
+/**
+ * Updates a restaurant/business's fallback notification email address.
+ */
+export async function updateMerchantNotificationEmail(params: {
+  merchantId: string;
+  notificationEmail: string;
+}): Promise<{ success: boolean; notificationEmail?: string; merchant?: MerchantPartner; error?: string }> {
+  const { merchantId } = params;
+  if (!merchantId) return { success: false, error: 'merchantId is required' };
+
+  const cleanEmail = String(params.notificationEmail || '').trim().toLowerCase();
+  if (cleanEmail && (!NOTIFICATION_EMAIL_REGEX.test(cleanEmail) || cleanEmail.length > 200)) {
+    return {
+      success: false,
+      error: 'يرجى إدخال بريد إلكتروني صحيح للمطعم. Please enter a valid notification email address.',
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const existing = merchantCommissionsMap.get(merchantId) || {
+    id: merchantId,
+    name: merchantId,
+    nameAr: merchantId,
+    category: 'restaurants_cafeterias' as const,
+    neighborhood: 'Ras Al Khaimah',
+    neighborhoodAr: 'رأس الخيمة',
+    commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+    isOpen: true,
+    isVerified: true,
+    totalSalesAed: 0,
+    activeListingsCount: 0,
+    rating: 4.9,
+  };
+
+  const updated: MerchantPartner = {
+    ...existing,
+    notificationEmail: cleanEmail || undefined,
+  };
+  merchantCommissionsMap.set(merchantId, updated);
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        notificationEmail: cleanEmail,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local/Starter Tier fallback
+  }
+
+  return {
+    success: true,
+    notificationEmail: cleanEmail,
+    merchant: updated,
+  };
 }
 
 export async function updateMerchantSubscriptionTier(params: {
@@ -827,6 +949,50 @@ export async function updateMerchantOpenStatus(params: {
   return { success: true, merchantId, isOpen: cleanOpen };
 }
 
+export async function updateMerchantDeliveryStatus(params: {
+  merchantId: string;
+  offersDelivery: boolean;
+}): Promise<{ success: boolean; merchantId: string; offersDelivery: boolean; error?: string }> {
+  const { merchantId, offersDelivery } = params;
+  if (!merchantId) return { success: false, merchantId: '', offersDelivery: false, error: 'merchantId is required' };
+  const cleanDelivery = Boolean(offersDelivery);
+
+  const existing = merchantCommissionsMap.get(merchantId);
+  if (existing) {
+    merchantCommissionsMap.set(merchantId, { ...existing, offersDelivery: cleanDelivery });
+  } else {
+    merchantCommissionsMap.set(merchantId, {
+      id: merchantId,
+      name: merchantId,
+      nameAr: merchantId,
+      category: 'restaurants_cafeterias',
+      neighborhood: 'Ras Al Khaimah',
+      neighborhoodAr: 'رأس الخيمة',
+      commissionPercent: currentPlatformSettings.defaultCommissionPercent,
+      isOpen: true,
+      offersDelivery: cleanDelivery,
+      isVerified: true,
+      totalSalesAed: 0,
+      activeListingsCount: 0,
+      rating: 4.9,
+    });
+  }
+
+  try {
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        offersDelivery: cleanDelivery,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Graceful local fallback
+  }
+
+  return { success: true, merchantId, offersDelivery: cleanDelivery };
+}
+
 /**
  * Calculates exact integer Fils breakdown for any order including 5% VAT (total * 5 / 105)
  */
@@ -851,10 +1017,10 @@ export function calculateOrderFinancials(params: {
 
   const subtotalFils = Math.round(params.subtotalFils);
   const serviceFeeFils =
-    typeof params.serviceFeeFils === 'number' && params.serviceFeeFils >= CUSTOMER_SERVICE_FEE_FILS
+    typeof params.serviceFeeFils === 'number' && params.serviceFeeFils >= 0
       ? Math.round(params.serviceFeeFils)
-      : CUSTOMER_SERVICE_FEE_FILS; // Always >= 1.50 AED (150 fils), non-editable
-  const deliveryFeeFils = 0; // Self-pickup only (no delivery)
+      : CUSTOMER_SERVICE_FEE_FILS;
+  const deliveryFeeFils = 0;
   const platformCommissionFils = Math.round((subtotalFils * rate) / 100);
   const merchantNetPayoutFils = subtotalFils - platformCommissionFils;
   const platformLoyaltyFundedFils = Math.round(params.pointsDiscountFils || 0);

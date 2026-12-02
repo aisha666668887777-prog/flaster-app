@@ -50,11 +50,17 @@ service cloud.firestore {
     // 3. Entity Validation Helpers (Anti-Update-Gap)
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'name', 'phone', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'name', 'phone', 'email', 'loyaltyPoints', 'welcomeBonusClaimed', 'completedOrdersCount', 'savedAddresses', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'name', 'phone', 'email', 'phoneVerified', 'emailVerified', 'emailVerifiedAt',
+          'loyaltyPoints', 'welcomeBonusClaimed', 'completedOrdersCount', 'savedAddresses', 'createdAt', 'updatedAt'
+        ]) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 32 &&
         (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('phoneVerified' in data) || (data.phoneVerified is bool)) &&
+        (!('emailVerified' in data) || (data.emailVerified is bool)) &&
+        (!('emailVerifiedAt' in data) || (data.emailVerifiedAt is string && data.emailVerifiedAt.size() <= 64)) &&
         (!('loyaltyPoints' in data) || (data.loyaltyPoints is int && data.loyaltyPoints >= 0)) &&
         (!('welcomeBonusClaimed' in data) || (data.welcomeBonusClaimed is bool)) &&
         (!('completedOrdersCount' in data) || (data.completedOrdersCount is int && data.completedOrdersCount >= 0)) &&
@@ -81,8 +87,8 @@ service cloud.firestore {
         (!('completedOrdersCount' in data) || (data.completedOrdersCount is int && data.completedOrdersCount >= 0)) &&
         (!('claimedSocialPages' in data) || (
           data.claimedSocialPages is list &&
-          data.claimedSocialPages.size() <= 5 &&
-          data.claimedSocialPages.hasOnly(['instagram', 'tiktok', 'snapchat', 'facebook', 'x'])
+          data.claimedSocialPages.size() <= 7 &&
+          data.claimedSocialPages.hasOnly(['instagram', 'tiktok', 'snapchat', 'facebook', 'x', 'youtube', 'threads'])
         )) &&
         (!('lastDailyLoginDate' in data) || (data.lastDailyLoginDate is string && data.lastDailyLoginDate.size() <= 32)) &&
         (!('nextExpirationDate' in data) || (data.nextExpirationDate is string && data.nextExpirationDate.size() <= 64)) &&
@@ -113,16 +119,17 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'customerId', 'pageId', 'handle', 'pointsAwarded', 'status', 'claimedAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'customerId', 'customerName', 'pageId', 'handle',
-          'pointsAwarded', 'status', 'claimedAt', 'revokedAt', 'updatedAt'
+          'pointsAwarded', 'status', 'claimedAt', 'reviewedAt', 'revokedAt', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
         (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120)) &&
-        data.pageId in ['instagram', 'tiktok', 'snapchat', 'facebook', 'x'] &&
-        data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 64 &&
+        data.pageId in ['instagram', 'tiktok', 'snapchat', 'facebook', 'x', 'youtube', 'threads'] &&
+        data.handle is string && data.handle.size() >= 3 && data.handle.size() <= 64 &&
         data.pointsAwarded is int && data.pointsAwarded == 5 &&
-        data.status in ['active', 'revoked'] &&
+        data.status in ['pending', 'active', 'rejected', 'revoked'] &&
         data.claimedAt is string && data.claimedAt.size() <= 64 &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64)) &&
         (!('revokedAt' in data) || (data.revokedAt is string && data.revokedAt.size() <= 64)) &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
@@ -194,9 +201,9 @@ service cloud.firestore {
           'id', 'username', 'disabled', 'name', 'nameAr', 'category', 'neighborhood', 'neighborhoodAr',
           'commissionPercent', 'subscriptionTier', 'subscriptionStatus', 'subscriptionStartedAt',
           'subscriptionRenewsAt', 'autoRenew', 'lastSubscriptionPaymentId', 'lastSubscriptionAmountAed',
-          'subscriptionPaymentProvider', 'isOpen', 'isVerified', 'totalSalesFils', 'totalSalesAed',
-          'activeListingsCount', 'rating', 'phone', 'iban', 'lat', 'lng',
-          'address', 'addressAr', 'avatar', 'updatedAt'
+          'subscriptionPaymentProvider', 'isOpen', 'offersDelivery', 'isVerified', 'totalSalesFils', 'totalSalesAed',
+          'activeListingsCount', 'rating', 'phone', 'notificationEmail', 'pushEnabled', 'pushSubscriptionCount',
+          'iban', 'lat', 'lng', 'address', 'addressAr', 'avatar', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
@@ -211,7 +218,24 @@ service cloud.firestore {
         (!('lastSubscriptionAmountAed' in data) || (data.lastSubscriptionAmountAed is number && data.lastSubscriptionAmountAed >= 0)) &&
         (!('subscriptionPaymentProvider' in data) || data.subscriptionPaymentProvider in ['ziina', 'stripe', 'sandbox', 'admin']) &&
         (!('isOpen' in data) || data.isOpen is bool) &&
+        (!('offersDelivery' in data) || data.offersDelivery is bool) &&
+        (!('notificationEmail' in data) || (data.notificationEmail is string && data.notificationEmail.size() <= 200)) &&
+        (!('pushEnabled' in data) || data.pushEnabled is bool) &&
+        (!('pushSubscriptionCount' in data) || (data.pushSubscriptionCount is int && data.pushSubscriptionCount >= 0 && data.pushSubscriptionCount <= 100)) &&
         data.isVerified is bool &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll(['id', 'merchantId', 'endpoint', 'p256dh', 'auth', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'merchantId', 'endpoint', 'p256dh', 'auth', 'deviceLabel', 'createdAt', 'updatedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.merchantId is string && data.merchantId.size() >= 1 && data.merchantId.size() <= 128 &&
+        data.endpoint is string && data.endpoint.size() >= 12 && data.endpoint.size() <= 1000 && data.endpoint.matches('^https://.*') &&
+        data.p256dh is string && data.p256dh.size() >= 8 && data.p256dh.size() <= 300 &&
+        data.auth is string && data.auth.size() >= 4 && data.auth.size() <= 128 &&
+        (!('deviceLabel' in data) || (data.deviceLabel is string && data.deviceLabel.size() <= 120)) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
@@ -266,12 +290,13 @@ service cloud.firestore {
         (isOwner(userId) &&
          incoming().uid == existing().uid &&
          incoming().createdAt == existing().createdAt &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'savedAddresses', 'updatedAt']))
+         (!('phoneVerified' in incoming()) || incoming().phoneVerified == false) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'phoneVerified', 'email', 'emailVerified', 'emailVerifiedAt', 'savedAddresses', 'updatedAt']))
       );
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // Wallets: Users can read and safely persist their own bounded wallet updates; Admins manage all
+    // Wallets: Users can read and safely persist their own bounded wallet updates (never self-adding claimedSocialPages); Admins manage all
     match /wallets/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
@@ -279,14 +304,16 @@ service cloud.firestore {
         isAdmin() ||
         (isOwner(userId) &&
          incoming().customerId == request.auth.uid &&
-         incoming().availablePoints <= 125)
+         incoming().availablePoints <= 125 &&
+         (!('claimedSocialPages' in incoming()) || incoming().claimedSocialPages.size() == 0))
       );
       allow update: if isValidId(userId) && isValidWallet(incoming()) && (
         isAdmin() ||
         (isOwner(userId) &&
          incoming().customerId == existing().customerId &&
          incoming().availablePoints >= 0 &&
-         incoming().availablePoints <= existing().availablePoints + 25)
+         incoming().availablePoints <= existing().availablePoints + 25 &&
+         !('claimedSocialPages' in incoming().diff(existing()).affectedKeys()))
       );
       allow delete: if isValidId(userId) && isAdmin();
     }
@@ -302,7 +329,7 @@ service cloud.firestore {
       allow update, delete: if isValidId(txnId) && isAdmin();
     }
 
-    // Social Follow Verification Claims: Customers submit @handle per platform; Admin audits & revokes on unfollow
+    // Social Follow Verification Claims: Customers submit @handle strictly as 'pending'; only Admins approve (+5 pts), reject, or revoke
     match /social_follow_claims/{claimId} {
       allow get: if isValidId(claimId) && isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
@@ -310,9 +337,23 @@ service cloud.firestore {
         isAdmin() ||
         (isSignedIn() &&
          incoming().customerId == request.auth.uid &&
-         incoming().status == 'active')
+         incoming().status == 'pending' &&
+         !('reviewedAt' in incoming()) &&
+         !('revokedAt' in incoming()))
       );
-      allow update: if isValidId(claimId) && isValidSocialFollowClaim(incoming()) && isAdmin();
+      allow update: if isValidId(claimId) && isValidSocialFollowClaim(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() &&
+         existing().customerId == request.auth.uid &&
+         existing().status == 'rejected' &&
+         incoming().status == 'pending' &&
+         incoming().customerId == existing().customerId &&
+         incoming().pageId == existing().pageId &&
+         incoming().pointsAwarded == existing().pointsAwarded &&
+         !('reviewedAt' in incoming()) &&
+         !('revokedAt' in incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['handle', 'customerName', 'status', 'claimedAt', 'reviewedAt', 'updatedAt']))
+      );
       allow delete: if isValidId(claimId) && isAdmin();
     }
 
@@ -337,8 +378,8 @@ service cloud.firestore {
         isAdmin() ||
         (incoming().customerId == request.auth.uid &&
          incoming().status == 'placed' &&
-         incoming().fulfillmentType == 'pickup' &&
-         (!('serviceFeeFils' in incoming()) || (incoming().serviceFeeFils is int && incoming().serviceFeeFils >= 150 && incoming().serviceFeeFils % 150 == 0)) &&
+         incoming().fulfillmentType in ['pickup', 'delivery'] &&
+         (!('serviceFeeFils' in incoming()) || (incoming().serviceFeeFils is int && incoming().serviceFeeFils >= 0)) &&
          (!('refundStatus' in incoming()) || incoming().refundStatus == 'none') &&
          (!('pointsRedeemed' in incoming()) || incoming().pointsRedeemed == 0) &&
          (!('pointsDiscountFils' in incoming()) || incoming().pointsDiscountFils == 0))
@@ -397,8 +438,14 @@ service cloud.firestore {
       allow update: if isValidId(merchantId) && isValidMerchant(incoming()) && (
         isAdmin() ||
         ((isMerchantFor(merchantId) || isMerchantDocOwner(merchantId)) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isOpen', 'updatedAt']) &&
-          incoming().isOpen is bool)
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'isOpen', 'offersDelivery', 'notificationEmail', 'pushEnabled', 'pushSubscriptionCount', 'updatedAt'
+          ]) &&
+          (!('isOpen' in incoming()) || incoming().isOpen is bool) &&
+          (!('offersDelivery' in incoming()) || incoming().offersDelivery is bool) &&
+          (!('notificationEmail' in incoming()) || (incoming().notificationEmail is string && incoming().notificationEmail.size() <= 200)) &&
+          (!('pushEnabled' in incoming()) || incoming().pushEnabled is bool) &&
+          (!('pushSubscriptionCount' in incoming()) || (incoming().pushSubscriptionCount is int && incoming().pushSubscriptionCount >= 0 && incoming().pushSubscriptionCount <= 100)))
       );
       allow delete: if isValidId(merchantId) && isAdmin();
     }
@@ -442,7 +489,45 @@ service cloud.firestore {
       allow delete: if isValidId(adminId) && isAdmin();
     }
 
+    // Restaurant Web Push Subscriptions: Owning merchant or Admin only
+    match /merchant_push_subscriptions/{subId} {
+      allow get: if isValidId(subId) && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId) ||
+        isMerchantDocOwner(resource.data.merchantId)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId)
+      );
+      allow create, update: if isValidId(subId) && isValidPushSubscription(incoming()) && (
+        isAdmin() ||
+        isMerchantFor(incoming().merchantId) ||
+        isMerchantDocOwner(incoming().merchantId)
+      );
+      allow delete: if isValidId(subId) && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId) ||
+        isMerchantDocOwner(resource.data.merchantId)
+      );
+    }
+
+    // Order Notification Delivery Logs (Web Push + Email Fallback): Admin read-only; strictly server-written
+    match /order_notification_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow write: if false;
+    }
+
     // Server-Only Security Collections (Never directly readable/writable from client browsers)
+    match /email_verifications/{docId} {
+      allow read, write: if false;
+    }
+
+    match /phone_verifications/{docId} {
+      allow read, write: if false;
+    }
+
     match /merchant_credentials/{docId} {
       allow read, write: if false;
     }
