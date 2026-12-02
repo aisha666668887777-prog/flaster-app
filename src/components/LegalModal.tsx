@@ -136,14 +136,14 @@ export const LegalModal: React.FC<LegalModalProps> = ({
 
           <button
             onClick={() => setActiveTab('refund')}
-            className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 ${
+            className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'refund'
                 ? 'border-[#DC2626] text-[#DC2626]'
                 : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
             }`}
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>{isArabic ? 'سياسة الاسترداد' : 'Refund Policy'}</span>
+            <span>{isArabic ? 'سياسة الإلغاء' : 'Cancellation Policy'}</span>
           </button>
 
           <button
@@ -199,30 +199,41 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </p>
                 <p className="text-[11px] text-emerald-800">
                   {isArabic
-                    ? 'نلتزم بقوانين حماية البيانات الشخصية في دولة الإمارات العربية المتحدة. لا يمكن لأي مستخدم قراءة أو تعديل بيانات مستخدم آخر.'
-                    : 'We comply with UAE Personal Data Protection regulations. Strict Firestore security rules ensure users can only read or write their own profile and order records.'}
+                    ? 'نلتزم بقوانين حماية البيانات الشخصية في دولة الإمارات العربية المتحدة. تُحفظ بيانات حسابك وطلباتك بسرية تامة ولا يمكن لأي مستخدم آخر الوصول إليها.'
+                    : 'We are committed to UAE Personal Data Protection standards. Your account and order records are protected so other customers cannot view or modify them.'}
                 </p>
               </div>
 
               <section className="space-y-1.5">
                 <h4 className="font-bold text-sm text-[#0F172A]">
-                  {isArabic ? '1. البيانات التي نجمعها' : '1. Data We Collect'}
+                  {isArabic ? '1. البيانات التي نجمعها وكيفية استخدامها' : '1. Data We Collect & How We Use It'}
                 </h4>
                 <p>
                   {isArabic
-                    ? 'نجمع فقط رقم الهاتف المتحرك الموثق، الاسم، والبريد الإلكتروني الاختياري لإرسال الإيصالات وتصاريح الاستلام.'
-                    : 'We collect only your verified mobile number, name, and optional email for receipts and pickup passes.'}
+                    ? 'نجمع الاسم الكامل، والبريد الإلكتروني الموثّق (عبر رمز تحقق من 6 أرقام أو تسجيل الدخول عبر Google) لتأمين حسابك وإرسال الإيصالات، كما نجمع رقم الهاتف المتحرك فقط لتمكين المطعم أو فريق دعم فلاستر من التواصل معك بخصوص طلبك عند الحاجة.'
+                    : 'We collect your full name and verified email address (verified via 6-digit email code or Google Sign-In) to secure your account and provide order receipts. We collect your phone number solely so the restaurant or Flaster support can contact you about your order when needed.'}
                 </p>
               </section>
 
               <section className="space-y-1.5">
                 <h4 className="font-bold text-sm text-[#0F172A]">
-                  {isArabic ? '2. أمان المدفوعات' : '2. Payment Security'}
+                  {isArabic ? '2. عدم معالجة المدفوعات داخل التطبيق' : '2. No In-App Payment Processing'}
                 </h4>
                 <p>
                   {isArabic
-                    ? 'تتم معالجة المدفوعات الإلكترونية عبر بوابات مشفرة (Stripe UAE & Apple Pay) ولا يتم تخزين بيانات البطاقات البنكية داخل خوادم التطبيق.'
-                    : 'Electronic payments are processed via encrypted gateways (Stripe UAE & Apple Pay). Card numbers are never stored on our servers.'}
+                    ? 'لا تتم معالجة أي مدفوعات إلكترونية داخل تطبيق فلاستر؛ جميع الطلبات تُدفع مباشرة عند المطعم عند الاستلام (نقداً أو عبر جهاز البطاقة لدى المطعم). لذلك لا يجمع تطبيق فلاستر أو يخزّن أي أرقام بطاقات ائتمانية أو بيانات بنكية للعملاء.'
+                    : 'Flaster does not process online payments inside the app; all orders are paid directly at the restaurant upon collection (cash or restaurant card POS). Accordingly, Flaster never collects or stores customer payment card numbers or banking details.'}
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h4 className="font-bold text-sm text-[#0F172A]">
+                  {isArabic ? '3. مشاركة البيانات مع المطاعم الشريكة' : '3. Sharing Order Details with Partner Restaurants'}
+                </h4>
+                <p>
+                  {isArabic
+                    ? 'عند تأكيد طلبك، نشارك اسمك ورقم هاتفك وتفاصيل الطلب مع المطعم الذي طلبت منه فقط لإتمام تجهيز الطلب والتواصل معك عند الضرورة.'
+                    : 'When you place an order, we share your name, phone number, and order details strictly with the restaurant you ordered from so they can prepare your order and contact you if needed.'}
                 </p>
               </section>
             </div>
@@ -234,39 +245,39 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 <p className="font-bold flex items-center gap-1.5">
                   <RotateCcw className="w-4 h-4 text-rose-700" />
                   {isArabic
-                    ? 'سياسة الإلغاء واسترداد الأموال الرسمية'
-                    : 'Official Refund & Cancellation Policy'}
+                    ? 'سياسة إلغاء الطلبات الرسمية'
+                    : 'Official Order Cancellation Policy'}
                 </p>
                 <p className="text-[11px] text-rose-800">
                   {isArabic
-                    ? 'تُطبق هذه السياسة إلكترونياً على الخادم لضمان حقوق الزبائن والمتاجر الشريكة.'
-                    : 'Enforced server-side to protect both consumers and partner kitchens.'}
+                    ? 'لا يتم تحصيل أي مدفوعات داخل التطبيق؛ الدفع يتم مباشرة عند الاستلام من المطعم.'
+                    : 'No payment is collected inside the app; customers pay directly at the restaurant upon collection.'}
                 </p>
               </div>
 
               <section className="space-y-2">
                 <h4 className="font-bold text-sm text-[#0F172A]">
                   {isArabic
-                    ? '1. متى يُسمح بإلغاء الطلب واسترداد المبلغ؟'
-                    : '1. When are Refunds & Cancellations Allowed?'}
+                    ? '1. متى يُسمح بإلغاء الطلب؟'
+                    : '1. When Can You Cancel an Order?'}
                 </h4>
                 <p>
                   {isArabic
-                    ? 'يُسمح للزبون بإلغاء الطلب واسترداد كامل المبلغ (ونقاط الولاء المستبدلة) فقط عندما تكون حالة الطلب "تم الإرسال / قيد الانتظار" (Placed) أي قبل قيام المتجر بقبول الطلب أو بدء تحضيره.'
-                    : 'Customers may cancel an order and receive a full refund (including any redeemed loyalty points) ONLY while the order is in "Placed" status—strictly before the merchant accepts or starts preparing the order.'}
+                    ? 'يُسمح للعميل بإلغاء الطلب عبر زر «إلغاء الطلب» فقط عندما تكون حالة الطلب «مرسل» (Placed)، أي قبل قيام المطعم بقبول الطلب. وفي حال تم استخدام نقاط ولاء فلاستر في الطلب، تُعاد جميع النقاط المستبدلة إلى محفظتك فوراً عند الإلغاء.'
+                    : 'Customers may cancel an order using the "Cancel Order" button ONLY while the order is in "Placed" status—strictly before the restaurant accepts the order. Any Flaster loyalty points redeemed on the order return to your wallet immediately upon cancellation.'}
                 </p>
               </section>
 
               <section className="space-y-2">
                 <h4 className="font-bold text-sm text-[#0F172A]">
                   {isArabic
-                    ? '2. متى يُحظر الإلغاء أو الاسترداد؟'
-                    : '2. When are Refunds Blocked?'}
+                    ? '2. متى يُغلق خيار الإلغاء؟'
+                    : '2. When Is Cancellation Locked?'}
                 </h4>
                 <p>
                   {isArabic
-                    ? 'نظراً لأن الوجبات المعروضة هي فائض غذائي طازج يُحجز خصيصاً لك لمنع هدره، يُحظر إلغاء الطلب أو استرداد قيمته بعد قبول المتجر للطلب (Accepted)، أو أثناء تحضيره (Preparing)، أو بعد جاهزيته (Ready)، أو بعد استلامه من المطعم (Picked Up / Completed).'
-                    : 'Because surplus food packages are reserved specifically to prevent waste, cancellations and refunds are strictly blocked once the merchant has accepted, prepared, or handed over the order at pickup.'}
+                    ? 'نظراً لأن الوجبات المعروضة هي وجبات طازجة أو فائض يومي يُحجز خصيصاً لك لمنع الهدر الغذائي، يُغلق خيار الإلغاء داخل التطبيق فور قبول المطعم للطلب (Accepted)، أو بعد جاهزيته للاستلام (Ready)، أو بعد إكماله عند الاستلام (Completed).'
+                    : 'Because listed items are fresh meals or daily surplus reserved specifically for you to prevent food waste, in-app cancellation is locked once the restaurant accepts the order (Accepted), marks it ready (Ready), or completes it at collection (Completed).'}
                 </p>
               </section>
             </div>

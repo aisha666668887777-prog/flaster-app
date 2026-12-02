@@ -7,6 +7,7 @@ import {
   setDoc,
   deleteDoc,
   getDoc,
+  getDocs,
   orderBy,
   Unsubscribe,
 } from 'firebase/firestore';
@@ -17,6 +18,8 @@ import {
   FirestoreSurplusItem,
   MerchantPartner,
   CommissionAuditLog,
+  TransactionLedgerEntry,
+  MonthlyInvoiceRecord,
 } from '../types';
 import {
   CUSTOMER_SERVICE_FEE_FILS,
@@ -840,8 +843,286 @@ export async function revokeSocialFollowClaimInFirestore(
   }
 }
 
+export interface MerchantPrivateRecord {
+  merchantId: string;
+  ownerUid?: string;
+  username?: string;
+  disabled?: boolean;
+  phone?: string;
+  notificationEmail?: string;
+  iban?: string;
+  commissionPercent?: number;
+  totalSalesFils?: number;
+  totalSalesAed?: number;
+  subscriptionTier?: 'normal' | 'pro' | 'max' | 'custom';
+  subscriptionStatus?: 'active' | 'pending' | 'cancelled' | 'expired';
+  subscriptionStartedAt?: string;
+  subscriptionRenewsAt?: string;
+  autoRenew?: boolean;
+  lastSubscriptionPaymentId?: string;
+  lastSubscriptionAmountAed?: number;
+  subscriptionPaymentProvider?: 'ziina' | 'stripe' | 'sandbox' | 'admin';
+  pushEnabled?: boolean;
+  pushSubscriptionCount?: number;
+  updatedAt?: string;
+}
+
+const LEGACY_MERCHANT_PRIVATE_KEYS = [
+  'iban',
+  'notificationEmail',
+  'phone',
+  'contactPhone',
+  'username',
+  'disabled',
+  'commissionPercent',
+  'commissionRatePercent',
+  'totalSalesFils',
+  'totalSalesAed',
+  'subscriptionTier',
+  'subscriptionStatus',
+  'subscriptionStartedAt',
+  'subscriptionRenewsAt',
+  'autoRenew',
+  'lastSubscriptionPaymentId',
+  'lastSubscriptionAmountAed',
+  'subscriptionPaymentProvider',
+  'pushEnabled',
+  'pushSubscriptionCount',
+  'tradeLicenseNumber',
+  'ownerUid',
+] as const;
+
+function parseMerchantPrivateData(id: string, data: Record<string, unknown>): MerchantPrivateRecord {
+  const totalSalesFils =
+    typeof data.totalSalesFils === 'number'
+      ? data.totalSalesFils
+      : typeof data.totalSalesAed === 'number'
+        ? Math.round(data.totalSalesAed * 100)
+        : undefined;
+  const totalSalesAed =
+    typeof data.totalSalesFils === 'number'
+      ? filsToAed(data.totalSalesFils)
+      : typeof data.totalSalesAed === 'number'
+        ? data.totalSalesAed
+        : undefined;
+
+  return {
+    merchantId: (typeof data.merchantId === 'string' && data.merchantId) || id,
+    ownerUid: typeof data.ownerUid === 'string' ? data.ownerUid : undefined,
+    username: typeof data.username === 'string' && data.username ? data.username : undefined,
+    disabled: typeof data.disabled === 'boolean' ? data.disabled : undefined,
+    phone:
+      typeof data.phone === 'string' && data.phone
+        ? data.phone
+        : typeof data.contactPhone === 'string' && data.contactPhone
+          ? data.contactPhone
+          : undefined,
+    notificationEmail:
+      typeof data.notificationEmail === 'string' ? data.notificationEmail : undefined,
+    iban: typeof data.iban === 'string' ? data.iban : undefined,
+    commissionPercent:
+      typeof data.commissionPercent === 'number'
+        ? data.commissionPercent
+        : typeof data.commissionRatePercent === 'number'
+          ? data.commissionRatePercent
+          : undefined,
+    totalSalesFils,
+    totalSalesAed,
+    subscriptionTier:
+      data.subscriptionTier === 'normal' ||
+      data.subscriptionTier === 'pro' ||
+      data.subscriptionTier === 'max' ||
+      data.subscriptionTier === 'custom'
+        ? data.subscriptionTier
+        : undefined,
+    subscriptionStatus:
+      data.subscriptionStatus === 'active' ||
+      data.subscriptionStatus === 'pending' ||
+      data.subscriptionStatus === 'cancelled' ||
+      data.subscriptionStatus === 'expired'
+        ? data.subscriptionStatus
+        : undefined,
+    subscriptionStartedAt:
+      typeof data.subscriptionStartedAt === 'string' ? data.subscriptionStartedAt : undefined,
+    subscriptionRenewsAt:
+      typeof data.subscriptionRenewsAt === 'string' ? data.subscriptionRenewsAt : undefined,
+    autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : undefined,
+    lastSubscriptionPaymentId:
+      typeof data.lastSubscriptionPaymentId === 'string'
+        ? data.lastSubscriptionPaymentId
+        : undefined,
+    lastSubscriptionAmountAed:
+      typeof data.lastSubscriptionAmountAed === 'number'
+        ? data.lastSubscriptionAmountAed
+        : undefined,
+    subscriptionPaymentProvider:
+      data.subscriptionPaymentProvider === 'ziina' ||
+      data.subscriptionPaymentProvider === 'stripe' ||
+      data.subscriptionPaymentProvider === 'sandbox' ||
+      data.subscriptionPaymentProvider === 'admin'
+        ? data.subscriptionPaymentProvider
+        : undefined,
+    pushEnabled: typeof data.pushEnabled === 'boolean' ? data.pushEnabled : undefined,
+    pushSubscriptionCount:
+      typeof data.pushSubscriptionCount === 'number' ? data.pushSubscriptionCount : undefined,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+  };
+}
+
 /**
- * Subscribes to merchants and their commission rates in Firestore.
+ * Builds the strictly public storefront payload for /merchants/{merchantId}.
+ * NEVER includes private financial, contact, login, or subscription fields.
+ */
+export function buildPublicMerchantPayload(
+  merchant: Partial<MerchantPartner> & { id: string },
+  nowIso = new Date().toISOString()
+): Record<string, unknown> {
+  const isSpotlight =
+    typeof merchant.isSpotlight === 'boolean'
+      ? merchant.isSpotlight
+      : merchant.subscriptionTier === 'max' && !merchant.disabled;
+
+  const payload: Record<string, unknown> = {
+    id: merchant.id.slice(0, 128),
+    name: String(merchant.name || 'Flaster Partner').slice(0, 160),
+    nameAr: String(merchant.nameAr || merchant.name || 'شريك فلاستر').slice(0, 160),
+    category: String(merchant.category || 'restaurants_cafeterias').slice(0, 64),
+    neighborhood: String(merchant.neighborhood || 'Ras Al Khaimah').slice(0, 120),
+    neighborhoodAr: String(merchant.neighborhoodAr || 'رأس الخيمة').slice(0, 120),
+    isOpen: merchant.isOpen !== false,
+    offersDelivery: Boolean(merchant.offersDelivery ?? false),
+    isVerified: Boolean(merchant.isVerified ?? true),
+    isSpotlight: Boolean(isSpotlight),
+    activeListingsCount: Math.max(0, Math.round(Number(merchant.activeListingsCount || 0))),
+    rating:
+      typeof merchant.rating === 'number' && Number.isFinite(merchant.rating)
+        ? Math.min(5, Math.max(0, Number(merchant.rating)))
+        : 4.9,
+    updatedAt: nowIso,
+  };
+  if (typeof merchant.lat === 'number' && Number.isFinite(merchant.lat)) payload.lat = merchant.lat;
+  if (typeof merchant.lng === 'number' && Number.isFinite(merchant.lng)) payload.lng = merchant.lng;
+  if (typeof merchant.address === 'string' && merchant.address.trim()) {
+    payload.address = merchant.address.slice(0, 240);
+  }
+  if (typeof merchant.addressAr === 'string' && merchant.addressAr.trim()) {
+    payload.addressAr = merchant.addressAr.slice(0, 240);
+  }
+  if (typeof merchant.avatar === 'string' && merchant.avatar.trim()) {
+    payload.avatar = merchant.avatar.slice(0, 1000);
+  }
+  return payload;
+}
+
+/**
+ * Builds the strictly private business/financial payload for /merchants_private/{merchantId}.
+ */
+export function buildPrivateMerchantPayload(
+  merchant: Partial<MerchantPartner> & { id: string; ownerUid?: string },
+  nowIso = new Date().toISOString()
+): Record<string, unknown> {
+  const totalSalesAed =
+    typeof merchant.totalSalesAed === 'number' && Number.isFinite(merchant.totalSalesAed)
+      ? Math.max(0, merchant.totalSalesAed)
+      : 0;
+  const totalSalesFils =
+    typeof merchant.totalSalesFils === 'number' && Number.isFinite(merchant.totalSalesFils)
+      ? Math.max(0, Math.round(merchant.totalSalesFils))
+      : Math.round(totalSalesAed * 100);
+
+  const payload: Record<string, unknown> = {
+    merchantId: merchant.id.slice(0, 128),
+    commissionPercent:
+      typeof merchant.commissionPercent === 'number' && Number.isFinite(merchant.commissionPercent)
+        ? Math.min(100, Math.max(0, merchant.commissionPercent))
+        : 15,
+    totalSalesAed,
+    totalSalesFils,
+    updatedAt: nowIso,
+  };
+  if (merchant.ownerUid) payload.ownerUid = String(merchant.ownerUid).slice(0, 128);
+  if (merchant.username) payload.username = String(merchant.username).slice(0, 80);
+  if (typeof merchant.disabled === 'boolean') payload.disabled = merchant.disabled;
+  if (merchant.phone) payload.phone = String(merchant.phone).slice(0, 32);
+  if (merchant.notificationEmail !== undefined) {
+    payload.notificationEmail = String(merchant.notificationEmail || '').trim().toLowerCase().slice(0, 200);
+  }
+  if (merchant.iban) payload.iban = String(merchant.iban).slice(0, 64);
+  if (merchant.subscriptionTier) payload.subscriptionTier = merchant.subscriptionTier;
+  if (merchant.subscriptionStatus) payload.subscriptionStatus = merchant.subscriptionStatus;
+  if (merchant.subscriptionStartedAt) {
+    payload.subscriptionStartedAt = String(merchant.subscriptionStartedAt).slice(0, 64);
+  }
+  if (merchant.subscriptionRenewsAt) {
+    payload.subscriptionRenewsAt = String(merchant.subscriptionRenewsAt).slice(0, 64);
+  }
+  if (typeof merchant.autoRenew === 'boolean') payload.autoRenew = merchant.autoRenew;
+  if (merchant.lastSubscriptionPaymentId) {
+    payload.lastSubscriptionPaymentId = String(merchant.lastSubscriptionPaymentId).slice(0, 160);
+  }
+  if (typeof merchant.lastSubscriptionAmountAed === 'number' && Number.isFinite(merchant.lastSubscriptionAmountAed)) {
+    payload.lastSubscriptionAmountAed = Math.max(0, merchant.lastSubscriptionAmountAed);
+  }
+  if (merchant.subscriptionPaymentProvider) {
+    payload.subscriptionPaymentProvider = merchant.subscriptionPaymentProvider;
+  }
+  if (typeof merchant.pushEnabled === 'boolean') payload.pushEnabled = merchant.pushEnabled;
+  if (typeof merchant.pushSubscriptionCount === 'number' && Number.isFinite(merchant.pushSubscriptionCount)) {
+    payload.pushSubscriptionCount = Math.max(0, Math.round(merchant.pushSubscriptionCount));
+  }
+  return payload;
+}
+
+/**
+ * Merges public /merchants records with private /merchants_private records for Admin or owning Merchant views.
+ */
+export function mergePublicAndPrivateMerchants(
+  publicMerchants: MerchantPartner[],
+  privateMap: Record<string, MerchantPrivateRecord>
+): MerchantPartner[] {
+  return publicMerchants.map((pub) => {
+    const priv = privateMap[pub.id];
+    if (!priv) return pub;
+    return {
+      ...pub,
+      username: priv.username ?? pub.username,
+      disabled: priv.disabled !== undefined ? priv.disabled : pub.disabled,
+      phone: priv.phone ?? pub.phone,
+      notificationEmail:
+        priv.notificationEmail !== undefined ? priv.notificationEmail : pub.notificationEmail,
+      iban: priv.iban ?? pub.iban,
+      commissionPercent:
+        typeof priv.commissionPercent === 'number' ? priv.commissionPercent : pub.commissionPercent,
+      totalSalesAed:
+        typeof priv.totalSalesAed === 'number' ? priv.totalSalesAed : pub.totalSalesAed,
+      totalSalesFils:
+        typeof priv.totalSalesFils === 'number' ? priv.totalSalesFils : pub.totalSalesFils,
+      subscriptionTier: priv.subscriptionTier ?? pub.subscriptionTier,
+      subscriptionStatus: priv.subscriptionStatus ?? pub.subscriptionStatus,
+      subscriptionStartedAt: priv.subscriptionStartedAt ?? pub.subscriptionStartedAt,
+      subscriptionRenewsAt: priv.subscriptionRenewsAt ?? pub.subscriptionRenewsAt,
+      autoRenew: priv.autoRenew !== undefined ? priv.autoRenew : pub.autoRenew,
+      lastSubscriptionPaymentId:
+        priv.lastSubscriptionPaymentId ?? pub.lastSubscriptionPaymentId,
+      lastSubscriptionAmountAed:
+        priv.lastSubscriptionAmountAed !== undefined
+          ? priv.lastSubscriptionAmountAed
+          : pub.lastSubscriptionAmountAed,
+      subscriptionPaymentProvider:
+        priv.subscriptionPaymentProvider ?? pub.subscriptionPaymentProvider,
+      pushEnabled: priv.pushEnabled !== undefined ? priv.pushEnabled : pub.pushEnabled,
+      pushSubscriptionCount:
+        typeof priv.pushSubscriptionCount === 'number'
+          ? priv.pushSubscriptionCount
+          : pub.pushSubscriptionCount,
+    };
+  });
+}
+
+/**
+ * Subscribes to PUBLIC storefront merchant info in Firestore /merchants.
+ * Private business data (IBAN, phone, notificationEmail, username, commission, sales, subscriptions)
+ * lives exclusively in /merchants_private/{merchantId}.
  */
 export function subscribeToMerchantPartners(
   onUpdate: (merchants: MerchantPartner[]) => void
@@ -855,68 +1136,25 @@ export function subscribeToMerchantPartners(
           const list: MerchantPartner[] = [];
           snap.forEach((d) => {
             const data = d.data();
+            const id = data.id || d.id;
             list.push({
-              id: data.id || d.id,
-              username: data.username || (data.id || d.id).replace(/^merchant-/, ''),
-              disabled: Boolean(data.disabled ?? false),
+              id,
               name: data.name || 'Flaster Partner',
               nameAr: data.nameAr || 'شريك فلاستر',
               category: data.category || 'restaurants_cafeterias',
               neighborhood: data.neighborhood || 'Ras Al Khaimah',
               neighborhoodAr: data.neighborhoodAr || 'رأس الخيمة',
-              commissionPercent:
-                typeof data.commissionPercent === 'number' ? data.commissionPercent : 15,
-              subscriptionTier:
-                data.subscriptionTier === 'normal' ||
-                data.subscriptionTier === 'pro' ||
-                data.subscriptionTier === 'max' ||
-                data.subscriptionTier === 'custom'
-                  ? data.subscriptionTier
-                  : undefined,
-              subscriptionStatus:
-                data.subscriptionStatus === 'active' ||
-                data.subscriptionStatus === 'pending' ||
-                data.subscriptionStatus === 'cancelled' ||
-                data.subscriptionStatus === 'expired'
-                  ? data.subscriptionStatus
-                  : undefined,
-              subscriptionStartedAt:
-                typeof data.subscriptionStartedAt === 'string' ? data.subscriptionStartedAt : undefined,
-              subscriptionRenewsAt:
-                typeof data.subscriptionRenewsAt === 'string' ? data.subscriptionRenewsAt : undefined,
-              autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : undefined,
-              lastSubscriptionPaymentId:
-                typeof data.lastSubscriptionPaymentId === 'string'
-                  ? data.lastSubscriptionPaymentId
-                  : undefined,
-              lastSubscriptionAmountAed:
-                typeof data.lastSubscriptionAmountAed === 'number'
-                  ? data.lastSubscriptionAmountAed
-                  : undefined,
-              subscriptionPaymentProvider:
-                data.subscriptionPaymentProvider === 'ziina' ||
-                data.subscriptionPaymentProvider === 'stripe' ||
-                data.subscriptionPaymentProvider === 'sandbox' ||
-                data.subscriptionPaymentProvider === 'admin'
-                  ? data.subscriptionPaymentProvider
-                  : undefined,
+              commissionPercent: 15,
               isOpen: data.isOpen !== false,
               offersDelivery: Boolean(data.offersDelivery ?? false),
               isVerified: Boolean(data.isVerified ?? true),
-              totalSalesAed:
-                typeof data.totalSalesFils === 'number'
-                  ? filsToAed(data.totalSalesFils)
-                  : data.totalSalesAed || 0,
-              totalSalesFils: data.totalSalesFils || 0,
+              isSpotlight: Boolean(
+                data.isSpotlight ?? (data.subscriptionTier === 'max' && !data.disabled)
+              ),
+              totalSalesAed: 0,
+              totalSalesFils: 0,
               activeListingsCount: data.activeListingsCount || 0,
               rating: data.rating || 4.9,
-              phone: data.phone,
-              notificationEmail:
-                typeof data.notificationEmail === 'string' ? data.notificationEmail : undefined,
-              pushEnabled: Boolean(data.pushEnabled ?? false),
-              pushSubscriptionCount:
-                typeof data.pushSubscriptionCount === 'number' ? data.pushSubscriptionCount : 0,
-              iban: data.iban,
               lat: typeof data.lat === 'number' ? data.lat : undefined,
               lng: typeof data.lng === 'number' ? data.lng : undefined,
               address: data.address,
@@ -937,6 +1175,215 @@ export function subscribeToMerchantPartners(
     onUpdate([]);
     return () => {};
   }
+}
+
+/**
+ * Admin-only realtime subscription to /merchants_private for sensitive restaurant business/financial fields.
+ */
+export function subscribeToMerchantPrivatePartners(
+  onUpdate: (privateMap: Record<string, MerchantPrivateRecord>) => void
+): Unsubscribe {
+  try {
+    return onSnapshot(
+      collection(db, 'merchants_private'),
+      (snap) => {
+        const map: Record<string, MerchantPrivateRecord> = {};
+        snap.forEach((d) => {
+          const rec = parseMerchantPrivateData(d.id, d.data() as Record<string, unknown>);
+          map[rec.merchantId] = rec;
+        });
+        onUpdate(map);
+      },
+      (err) => {
+        console.warn('[Firestore] subscribeToMerchantPrivatePartners:', err.message);
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Subscribes to a single restaurant's private record at /merchants_private/{merchantId}
+ * (accessible only by Admin or owning Merchant).
+ */
+export function subscribeToSingleMerchantPrivate(
+  merchantId: string,
+  onUpdate: (record: MerchantPrivateRecord | null) => void
+): Unsubscribe {
+  if (!merchantId) return () => {};
+  try {
+    return onSnapshot(
+      doc(db, 'merchants_private', merchantId),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        onUpdate(parseMerchantPrivateData(snap.id, snap.data() as Record<string, unknown>));
+      },
+      () => {
+        // Silent fallback when authenticated via custom merchant token instead of Firebase Auth
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Safe, idempotent Admin migration:
+ * Copies any legacy private fields still sitting inside /merchants/{id} into /merchants_private/{id}
+ * (without overwriting newer private values), waits for confirmation, and then rewrites
+ * /merchants/{id} with strictly public storefront fields only.
+ */
+export async function migrateLegacyMerchantPrivateFieldsInFirestore(): Promise<{
+  scanned: number;
+  migrated: number;
+  alreadyClean: number;
+  errors: string[];
+}> {
+  const result = { scanned: 0, migrated: 0, alreadyClean: 0, errors: [] as string[] };
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'merchants'), where('isVerified', 'in', [true, false]))
+    );
+    const nowIso = new Date().toISOString();
+
+    for (const d of snap.docs) {
+      result.scanned += 1;
+      const raw = d.data() as Record<string, unknown>;
+      const id = (typeof raw.id === 'string' && raw.id) || d.id;
+
+      const hasLegacyPrivateKey = LEGACY_MERCHANT_PRIVATE_KEYS.some(
+        (k) => Object.prototype.hasOwnProperty.call(raw, k) && raw[k] !== undefined
+      );
+
+      // Check existing private doc
+      let existingPrivate: Record<string, unknown> | null = null;
+      try {
+        const privSnap = await getDoc(doc(db, 'merchants_private', id));
+        if (privSnap.exists()) {
+          existingPrivate = privSnap.data() as Record<string, unknown>;
+        }
+      } catch (err) {
+        result.errors.push(`Read private ${id}: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
+
+      if (!hasLegacyPrivateKey && existingPrivate) {
+        result.alreadyClean += 1;
+        continue;
+      }
+
+      try {
+        // Step 1: Merge legacy private fields into /merchants_private/{id} without overwriting newer private data
+        const legacyPrivate = parseMerchantPrivateData(id, raw);
+        const currentPrivate = existingPrivate ? parseMerchantPrivateData(id, existingPrivate) : null;
+
+        const mergedPrivateInput: Partial<MerchantPartner> & { id: string; ownerUid?: string } = {
+          id,
+          ownerUid: currentPrivate?.ownerUid ?? legacyPrivate.ownerUid,
+          username: currentPrivate?.username ?? legacyPrivate.username,
+          disabled:
+            currentPrivate?.disabled !== undefined
+              ? currentPrivate.disabled
+              : legacyPrivate.disabled,
+          phone: currentPrivate?.phone ?? legacyPrivate.phone,
+          notificationEmail:
+            currentPrivate?.notificationEmail !== undefined && currentPrivate.notificationEmail !== ''
+              ? currentPrivate.notificationEmail
+              : legacyPrivate.notificationEmail,
+          iban: currentPrivate?.iban ?? legacyPrivate.iban,
+          commissionPercent:
+            typeof currentPrivate?.commissionPercent === 'number'
+              ? currentPrivate.commissionPercent
+              : typeof legacyPrivate.commissionPercent === 'number'
+                ? legacyPrivate.commissionPercent
+                : 15,
+          totalSalesFils:
+            typeof currentPrivate?.totalSalesFils === 'number'
+              ? currentPrivate.totalSalesFils
+              : legacyPrivate.totalSalesFils ?? 0,
+          totalSalesAed:
+            typeof currentPrivate?.totalSalesAed === 'number'
+              ? currentPrivate.totalSalesAed
+              : legacyPrivate.totalSalesAed ?? 0,
+          subscriptionTier: currentPrivate?.subscriptionTier ?? legacyPrivate.subscriptionTier,
+          subscriptionStatus:
+            currentPrivate?.subscriptionStatus ?? legacyPrivate.subscriptionStatus,
+          subscriptionStartedAt:
+            currentPrivate?.subscriptionStartedAt ?? legacyPrivate.subscriptionStartedAt,
+          subscriptionRenewsAt:
+            currentPrivate?.subscriptionRenewsAt ?? legacyPrivate.subscriptionRenewsAt,
+          autoRenew:
+            currentPrivate?.autoRenew !== undefined
+              ? currentPrivate.autoRenew
+              : legacyPrivate.autoRenew,
+          lastSubscriptionPaymentId:
+            currentPrivate?.lastSubscriptionPaymentId ?? legacyPrivate.lastSubscriptionPaymentId,
+          lastSubscriptionAmountAed:
+            currentPrivate?.lastSubscriptionAmountAed !== undefined
+              ? currentPrivate.lastSubscriptionAmountAed
+              : legacyPrivate.lastSubscriptionAmountAed,
+          subscriptionPaymentProvider:
+            currentPrivate?.subscriptionPaymentProvider ??
+            legacyPrivate.subscriptionPaymentProvider,
+          pushEnabled:
+            currentPrivate?.pushEnabled !== undefined
+              ? currentPrivate.pushEnabled
+              : legacyPrivate.pushEnabled,
+          pushSubscriptionCount:
+            typeof currentPrivate?.pushSubscriptionCount === 'number'
+              ? currentPrivate.pushSubscriptionCount
+              : legacyPrivate.pushSubscriptionCount,
+        };
+
+        const privatePayload = buildPrivateMerchantPayload(mergedPrivateInput, nowIso);
+        await setDoc(doc(db, 'merchants_private', id), privatePayload, { merge: true });
+
+        // Step 2: ONLY AFTER private write succeeds, overwrite /merchants/{id} with strictly public fields
+        if (hasLegacyPrivateKey) {
+          const cleanPublicPayload = buildPublicMerchantPayload(
+            {
+              id,
+              name: typeof raw.name === 'string' ? raw.name : id,
+              nameAr: typeof raw.nameAr === 'string' ? raw.nameAr : String(raw.name || id),
+              category: (raw.category as MerchantPartner['category']) || 'restaurants_cafeterias',
+              neighborhood:
+                typeof raw.neighborhood === 'string' ? raw.neighborhood : 'Ras Al Khaimah',
+              neighborhoodAr:
+                typeof raw.neighborhoodAr === 'string' ? raw.neighborhoodAr : 'رأس الخيمة',
+              isOpen: raw.isOpen !== false,
+              offersDelivery: Boolean(raw.offersDelivery ?? false),
+              isVerified: Boolean(raw.isVerified ?? true),
+              isSpotlight:
+                typeof raw.isSpotlight === 'boolean'
+                  ? raw.isSpotlight
+                  : mergedPrivateInput.subscriptionTier === 'max' && !mergedPrivateInput.disabled,
+              activeListingsCount:
+                typeof raw.activeListingsCount === 'number' ? raw.activeListingsCount : 0,
+              rating: typeof raw.rating === 'number' ? raw.rating : 4.9,
+              lat: typeof raw.lat === 'number' ? raw.lat : undefined,
+              lng: typeof raw.lng === 'number' ? raw.lng : undefined,
+              address: typeof raw.address === 'string' ? raw.address : undefined,
+              addressAr: typeof raw.addressAr === 'string' ? raw.addressAr : undefined,
+              avatar: typeof raw.avatar === 'string' ? raw.avatar : undefined,
+            },
+            nowIso
+          );
+          await setDoc(doc(db, 'merchants', id), cleanPublicPayload);
+        }
+
+        result.migrated += 1;
+      } catch (err) {
+        result.errors.push(`Migrate ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  } catch (err) {
+    result.errors.push(err instanceof Error ? err.message : String(err));
+  }
+  return result;
 }
 
 /**
@@ -1056,16 +1503,10 @@ export async function saveMerchantCommissionToFirestore(
 
   try {
     await setDoc(
-      doc(db, 'merchants', merchant.id),
+      doc(db, 'merchants_private', merchant.id),
       {
-        id: merchant.id,
-        name: merchant.name.slice(0, 160),
-        nameAr: merchant.nameAr.slice(0, 160),
-        category: merchant.category,
-        neighborhood: merchant.neighborhood,
-        neighborhoodAr: merchant.neighborhoodAr,
+        merchantId: merchant.id,
         commissionPercent: newCommission,
-        isVerified: merchant.isVerified,
         updatedAt: nowIso,
       },
       { merge: true }
@@ -1152,8 +1593,10 @@ export async function saveOrderToFirestore(order: Order, customerUid?: string): 
       vatFils: order.vatFils ?? Math.round(((order.totalAed * 100) * 5) / 105),
       totalFils: order.totalFils ?? Math.round(order.totalAed * 100),
       status: order.workflowStatus || 'placed',
-      fulfillmentType: order.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
+      workflowStatus: order.workflowStatus || 'placed',
+      fulfillmentType: 'pickup',
       paymentMethod: order.paymentMethod,
+      pickupCode: (order.pickupCode || order.code || '').slice(0, 32),
       refundStatus: order.refundStatus || 'none',
       createdAt: order.createdAt || nowIso,
       updatedAt: nowIso,
@@ -1185,51 +1628,26 @@ export async function saveOrderToFirestore(order: Order, customerUid?: string): 
 }
 
 /**
- * Persists a merchant partner document to Firestore /merchants/{merchantId} (Admin only)
+ * Persists a merchant partner across TWO collections (Admin only):
+ * - /merchants/{merchantId}: strictly public storefront info (name, category, neighborhood, open/delivery, location)
+ * - /merchants_private/{merchantId}: private business/financial info (IBAN, phone, notificationEmail, username, commission, sales, subscriptions)
  */
 export async function saveMerchantPartnerToFirestore(merchant: MerchantPartner): Promise<void> {
   try {
-    const payload: Record<string, unknown> = {
-      id: merchant.id,
-      name: merchant.name.slice(0, 160),
-      nameAr: merchant.nameAr.slice(0, 160),
-      category: merchant.category,
-      neighborhood: merchant.neighborhood,
-      neighborhoodAr: merchant.neighborhoodAr,
-      commissionPercent: merchant.commissionPercent,
-      isOpen: merchant.isOpen !== false,
-      offersDelivery: Boolean(merchant.offersDelivery ?? false),
-      isVerified: Boolean(merchant.isVerified),
-      totalSalesAed: merchant.totalSalesAed || 0,
-      totalSalesFils: merchant.totalSalesFils ?? Math.round((merchant.totalSalesAed || 0) * 100),
-      activeListingsCount: merchant.activeListingsCount || 0,
-      rating: merchant.rating || 5.0,
-      updatedAt: new Date().toISOString(),
-    };
-    if (merchant.subscriptionTier) payload.subscriptionTier = merchant.subscriptionTier;
-    if (merchant.username) payload.username = merchant.username.slice(0, 80);
-    if (typeof merchant.disabled === 'boolean') payload.disabled = merchant.disabled;
-    if (merchant.phone) payload.phone = merchant.phone;
-    if (merchant.notificationEmail) payload.notificationEmail = merchant.notificationEmail;
-    if (typeof merchant.pushEnabled === 'boolean') payload.pushEnabled = merchant.pushEnabled;
-    if (typeof merchant.pushSubscriptionCount === 'number') {
-      payload.pushSubscriptionCount = merchant.pushSubscriptionCount;
-    }
-    if (merchant.iban) payload.iban = merchant.iban;
-    if (typeof merchant.lat === 'number') payload.lat = merchant.lat;
-    if (typeof merchant.lng === 'number') payload.lng = merchant.lng;
-    if (merchant.address) payload.address = merchant.address;
-    if (merchant.addressAr) payload.addressAr = merchant.addressAr;
-    if (merchant.avatar) payload.avatar = merchant.avatar;
+    const nowIso = new Date().toISOString();
+    const publicPayload = buildPublicMerchantPayload(merchant, nowIso);
+    const privatePayload = buildPrivateMerchantPayload(merchant, nowIso);
 
-    await setDoc(doc(db, 'merchants', merchant.id), payload, { merge: true });
+    // Write private record first so no data is ever lost, then overwrite public doc cleanly
+    await setDoc(doc(db, 'merchants_private', merchant.id), privatePayload, { merge: true });
+    await setDoc(doc(db, 'merchants', merchant.id), publicPayload);
   } catch (err) {
     console.warn('[Firestore] Deferred merchant write (backend authoritative):', err instanceof Error ? err.message : err);
   }
 }
 
 /**
- * Updates a merchant's fallback notification email in Firestore /merchants/{merchantId}.
+ * Updates a merchant's fallback notification email strictly inside /merchants_private/{merchantId}.
  */
 export async function updateMerchantNotificationEmailInFirestore(
   merchantId: string,
@@ -1237,8 +1655,9 @@ export async function updateMerchantNotificationEmailInFirestore(
 ): Promise<boolean> {
   try {
     await setDoc(
-      doc(db, 'merchants', merchantId),
+      doc(db, 'merchants_private', merchantId),
       {
+        merchantId,
         notificationEmail: notificationEmail.trim().toLowerCase(),
         updatedAt: new Date().toISOString(),
       },
@@ -1252,7 +1671,7 @@ export async function updateMerchantNotificationEmailInFirestore(
 }
 
 /**
- * Updates a merchant's cached Web Push enabled status in Firestore /merchants/{merchantId}.
+ * Updates a merchant's cached Web Push enabled status strictly inside /merchants_private/{merchantId}.
  */
 export async function updateMerchantPushStatusInFirestore(
   merchantId: string,
@@ -1261,8 +1680,9 @@ export async function updateMerchantPushStatusInFirestore(
 ): Promise<boolean> {
   try {
     await setDoc(
-      doc(db, 'merchants', merchantId),
+      doc(db, 'merchants_private', merchantId),
       {
+        merchantId,
         pushEnabled: Boolean(pushEnabled),
         pushSubscriptionCount: Math.max(0, Math.round(pushSubscriptionCount)),
         updatedAt: new Date().toISOString(),
@@ -1323,11 +1743,14 @@ export async function updateMerchantDeliveryStatusInFirestore(
 }
 
 /**
- * Permanently deletes a merchant partner document from Firestore /merchants/{merchantId} (Admin only)
+ * Permanently deletes a merchant partner document from BOTH /merchants and /merchants_private (Admin only)
  */
 export async function deleteMerchantPartnerFromFirestore(merchantId: string): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'merchants', merchantId));
+    await Promise.allSettled([
+      deleteDoc(doc(db, 'merchants', merchantId)),
+      deleteDoc(doc(db, 'merchants_private', merchantId)),
+    ]);
   } catch (err) {
     console.warn('[Firestore] Deferred merchant delete:', err instanceof Error ? err.message : err);
   }
@@ -1459,6 +1882,7 @@ export async function purgeLegacyMockDataFromFirestore(): Promise<{ deletedCount
         })
         .catch(() => {})
     );
+    tasks.push(deleteDoc(doc(db, 'merchants_private', id)).catch(() => {}));
   }
   for (const id of LEGACY_MOCK_ORDER_IDS) {
     tasks.push(
@@ -1491,7 +1915,267 @@ export async function logCommissionChangeToFirestore(logEntry: CommissionAuditLo
 }
 
 /**
+ * Persists an order's financial breakdown to Firestore /transaction_ledger/{orderId}.
+ * Runs alongside the backend write so ledger entries survive restarts in all environments.
+ */
+export async function saveTransactionLedgerToFirestore(
+  order: Order,
+  customerUid?: string
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  try {
+    const nowIso = new Date().toISOString();
+    const subtotalFils = Math.max(
+      0,
+      Math.round(order.subtotalFils ?? aedToFils(order.totalAed ?? 0))
+    );
+    const serviceFeeFils = Math.max(0, Math.round(order.serviceFeeFils ?? 0));
+    const pointsDiscountFils = Math.max(
+      0,
+      Math.round(order.pointsDiscountFils ?? aedToFils(order.pointsDiscountAed ?? 0))
+    );
+    const totalCustomerPaidFils = Math.max(
+      0,
+      Math.round(order.totalFils ?? aedToFils(order.totalAed ?? 0))
+    );
+    const vatFils = Math.max(
+      0,
+      Math.round(order.vatFils ?? Math.round((totalCustomerPaidFils * 5) / 105))
+    );
+    const commissionRatePercent =
+      typeof order.commissionPercentAtOrder === 'number' &&
+      Number.isFinite(order.commissionPercentAtOrder)
+        ? Math.min(100, Math.max(0, Number(order.commissionPercentAtOrder.toFixed(2))))
+        : 15;
+    const platformCommissionFils = Math.max(
+      0,
+      Math.round(order.platformCommissionFils ?? Math.round((subtotalFils * commissionRatePercent) / 100))
+    );
+    const merchantNetEarningsFils = Math.max(
+      0,
+      Math.round(order.merchantEarningsFils ?? Math.max(0, subtotalFils - platformCommissionFils))
+    );
+    const netSettlementFils = platformCommissionFils + serviceFeeFils - pointsDiscountFils;
+    const merchantOwesPlatformFils = Math.max(0, netSettlementFils);
+    const platformOwesMerchantFils = Math.max(0, -netSettlementFils);
+    const orderStatus = order.workflowStatus || (order.status === 'collected' ? 'completed' : order.status === 'cancelled' ? 'cancelled' : 'placed');
+
+    const payload: Record<string, unknown> = {
+      orderId: order.id.slice(0, 128),
+      invoiceNumber: (
+        order.invoiceNumber ||
+        order.receiptNumber ||
+        `INV-${order.id.slice(-6).toUpperCase()}`
+      ).slice(0, 64),
+      customerId: (auth.currentUser.uid || customerUid || order.customerId || 'anonymous').slice(0, 128),
+      merchantId: (order.item.merchant.id || order.item.merchant.name).slice(0, 128),
+      merchantName: (order.item.merchant.name || 'Flaster Partner').slice(0, 160),
+      subtotalFils,
+      serviceFeeFils,
+      deliveryFeeFils: 0,
+      pointsDiscountFils,
+      vatFils,
+      totalCustomerPaidFils,
+      commissionRatePercent,
+      platformCommissionFils,
+      merchantNetEarningsFils,
+      merchantOwesPlatformFils,
+      platformOwesMerchantFils,
+      paymentMethod: 'pay_at_restaurant',
+      orderStatus,
+      createdAt: (order.createdAt || nowIso).slice(0, 64),
+      updatedAt: nowIso,
+    };
+
+    if (orderStatus === 'completed') {
+      payload.completedAt = nowIso;
+    }
+
+    await setDoc(doc(db, 'transaction_ledger', order.id), payload, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred transaction_ledger write:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * Updates an order's status inside Firestore /transaction_ledger/{orderId}.
+ */
+export async function updateTransactionLedgerStatusInFirestore(
+  orderId: string,
+  orderStatus: string,
+  completedAt?: string
+): Promise<boolean> {
+  if (!auth.currentUser || !orderId) return false;
+  try {
+    const nowIso = new Date().toISOString();
+    const updatePayload: Record<string, unknown> = {
+      orderStatus: orderStatus.slice(0, 32),
+      updatedAt: nowIso,
+    };
+    if (orderStatus === 'completed') {
+      updatePayload.completedAt = (completedAt || nowIso).slice(0, 64);
+    }
+    await setDoc(doc(db, 'transaction_ledger', orderId), updatePayload, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred transaction_ledger status update:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
+ * Subscribes to /transaction_ledger (Admin realtime view).
+ */
+export function subscribeToTransactionLedger(
+  onUpdate: (entries: TransactionLedgerEntry[]) => void
+): Unsubscribe {
+  try {
+    return onSnapshot(
+      collection(db, 'transaction_ledger'),
+      (snap) => {
+        const list: TransactionLedgerEntry[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          list.push({
+            orderId: typeof data.orderId === 'string' ? data.orderId : d.id,
+            invoiceNumber: typeof data.invoiceNumber === 'string' ? data.invoiceNumber : '',
+            customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
+            merchantId: typeof data.merchantId === 'string' ? data.merchantId : '',
+            merchantName: typeof data.merchantName === 'string' ? data.merchantName : undefined,
+            subtotalFils: typeof data.subtotalFils === 'number' ? data.subtotalFils : 0,
+            serviceFeeFils: typeof data.serviceFeeFils === 'number' ? data.serviceFeeFils : 0,
+            deliveryFeeFils: typeof data.deliveryFeeFils === 'number' ? data.deliveryFeeFils : 0,
+            pointsDiscountFils: typeof data.pointsDiscountFils === 'number' ? data.pointsDiscountFils : 0,
+            vatFils: typeof data.vatFils === 'number' ? data.vatFils : 0,
+            totalCustomerPaidFils:
+              typeof data.totalCustomerPaidFils === 'number' ? data.totalCustomerPaidFils : 0,
+            commissionRatePercent:
+              typeof data.commissionRatePercent === 'number' ? data.commissionRatePercent : 15,
+            platformCommissionFils:
+              typeof data.platformCommissionFils === 'number' ? data.platformCommissionFils : 0,
+            merchantNetEarningsFils:
+              typeof data.merchantNetEarningsFils === 'number' ? data.merchantNetEarningsFils : 0,
+            merchantOwesPlatformFils:
+              typeof data.merchantOwesPlatformFils === 'number' ? data.merchantOwesPlatformFils : 0,
+            platformOwesMerchantFils:
+              typeof data.platformOwesMerchantFils === 'number' ? data.platformOwesMerchantFils : 0,
+            paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : 'pay_at_restaurant',
+            orderStatus: typeof data.orderStatus === 'string' ? data.orderStatus : 'placed',
+            completedAt: typeof data.completedAt === 'string' ? data.completedAt : undefined,
+            createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+          });
+        });
+        list.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        onUpdate(list);
+      },
+      (err) => {
+        console.warn('[Firestore] subscribeToTransactionLedger:', err.message);
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Subscribes to /monthly_invoices (Admin realtime view of restaurant monthly commission invoices).
+ */
+export function subscribeToMonthlyInvoices(
+  onUpdate: (invoices: MonthlyInvoiceRecord[]) => void
+): Unsubscribe {
+  try {
+    return onSnapshot(
+      collection(db, 'monthly_invoices'),
+      (snap) => {
+        const list: MonthlyInvoiceRecord[] = [];
+        snap.forEach((d) => {
+          const data = d.data();
+          const status =
+            data.status === 'paid' || data.status === 'invoiced' || data.status === 'pending'
+              ? data.status
+              : 'pending';
+          list.push({
+            id: typeof data.id === 'string' ? data.id : d.id,
+            month: typeof data.month === 'string' ? data.month : '',
+            merchantId: typeof data.merchantId === 'string' ? data.merchantId : '',
+            merchantName: typeof data.merchantName === 'string' ? data.merchantName : '',
+            status,
+            ordersCount: typeof data.ordersCount === 'number' ? Math.round(data.ordersCount) : 0,
+            grossSalesFils: typeof data.grossSalesFils === 'number' ? Math.round(data.grossSalesFils) : 0,
+            commissionRatePercent:
+              typeof data.commissionRatePercent === 'number' ? data.commissionRatePercent : 15,
+            grossCommissionFils:
+              typeof data.grossCommissionFils === 'number' ? Math.round(data.grossCommissionFils) : 0,
+            pointsDiscountFils:
+              typeof data.pointsDiscountFils === 'number' ? Math.round(data.pointsDiscountFils) : 0,
+            netAmountDueFils:
+              typeof data.netAmountDueFils === 'number' ? Math.round(data.netAmountDueFils) : 0,
+            invoicedAt: typeof data.invoicedAt === 'string' ? data.invoicedAt : undefined,
+            paidAt: typeof data.paidAt === 'string' ? data.paidAt : undefined,
+            note: typeof data.note === 'string' ? data.note : undefined,
+            updatedBy: typeof data.updatedBy === 'string' ? data.updatedBy : 'admin',
+            createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+            updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+          });
+        });
+        list.sort((a, b) => b.month.localeCompare(a.month));
+        onUpdate(list);
+      },
+      (err) => {
+        console.warn('[Firestore] subscribeToMonthlyInvoices:', err.message);
+      }
+    );
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Saves or updates a restaurant's monthly commission invoice status (Admin only) in /monthly_invoices/{invoiceId}.
+ */
+export async function saveMonthlyInvoiceToFirestore(
+  record: MonthlyInvoiceRecord
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  try {
+    const safeId = `${record.month}_${record.merchantId}`
+      .replace(/[^a-zA-Z0-9_\-+]/g, '_')
+      .slice(0, 128);
+    const nowIso = new Date().toISOString();
+    const payload: Record<string, unknown> = {
+      id: safeId,
+      month: record.month.slice(0, 16),
+      merchantId: record.merchantId.slice(0, 128),
+      merchantName: (record.merchantName || record.merchantId).slice(0, 160),
+      status: record.status,
+      ordersCount: Math.max(0, Math.round(record.ordersCount)),
+      grossSalesFils: Math.max(0, Math.round(record.grossSalesFils)),
+      commissionRatePercent: Math.min(100, Math.max(0, Number(record.commissionRatePercent))),
+      grossCommissionFils: Math.max(0, Math.round(record.grossCommissionFils)),
+      pointsDiscountFils: Math.max(0, Math.round(record.pointsDiscountFils)),
+      netAmountDueFils: Math.round(record.netAmountDueFils),
+      updatedBy: (record.updatedBy || auth.currentUser.email || 'admin').slice(0, 200),
+      createdAt: (record.createdAt || nowIso).slice(0, 64),
+      updatedAt: nowIso,
+    };
+    if (record.invoicedAt) payload.invoicedAt = record.invoicedAt.slice(0, 64);
+    if (record.paidAt) payload.paidAt = record.paidAt.slice(0, 64);
+    if (record.note !== undefined) payload.note = record.note.trim().slice(0, 500);
+
+    await setDoc(doc(db, 'monthly_invoices', safeId), payload, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn('[Firestore] Deferred monthly_invoices write:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
+
+/**
  * Alias for savePlatformSettingsToFirestore
  */
 export const updatePlatformSettingsInFirestore = savePlatformSettingsToFirestore;
+
 

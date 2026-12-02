@@ -20,9 +20,6 @@ import {
   Volume2, 
   VolumeX, 
   MessageSquare, 
-  ChefHat, 
-  Building2,
-  CreditCard,
   Download,
   FileSpreadsheet,
   Banknote,
@@ -31,24 +28,18 @@ import {
   Trash2,
   Utensils,
   Wallet,
-  ArrowDownLeft,
-  ArrowUpRight,
   Leaf,
   Tag,
   Power,
   BellRing,
   BellOff,
   Calendar,
-  Crown,
-  Megaphone,
-  Package,
-  Check,
-  Truck,
   Mail,
   Smartphone,
   RefreshCw,
   Send,
-  AlertTriangle
+  AlertTriangle,
+  Package
 } from 'lucide-react';
 import {
   MerchantListing,
@@ -67,9 +58,9 @@ import { verifyPickupOnBackend } from '../firebase/orders';
 import {
   isSurplusItemExpired,
   updateMerchantOpenStatusInFirestore,
-  updateMerchantDeliveryStatusInFirestore,
   updateMerchantNotificationEmailInFirestore,
   updateMerchantPushStatusInFirestore,
+  subscribeToSingleMerchantPrivate,
 } from '../firebase/db';
 import { getAuthHeaders } from '../firebase/authHeaders';
 import {
@@ -84,14 +75,10 @@ import { PWAInstallButton } from './PWAInstallButton';
 import {
   CUSTOMER_SERVICE_FEE_AED,
   CUSTOMER_SERVICE_FEE_FILS,
-  DEFAULT_PLATFORM_SETTINGS,
   MIN_MERCHANT_ITEM_PRICE_AED,
   PlatformSettings,
-  SubscriptionTierId,
   aedToFils,
   filsToAed,
-  calculateIncludedVatFils,
-  getPlanDisplayDetails,
   resolveEffectiveMerchantCommission,
 } from '../config/platformConfig';
 
@@ -104,10 +91,9 @@ interface MerchantWorkspaceProps {
   authenticatedMerchant?: MerchantAccountPublicInfo | null;
   merchantPartners?: MerchantPartner[];
   isMasterFounder?: boolean;
-  initialTab?: 'inventory' | 'live_orders' | 'subscriptions' | 'settlements';
+  initialTab?: 'inventory' | 'live_orders' | 'settlements';
   onSelectMerchant?: (partner: MerchantPartner) => void;
   onToggleMerchantOpen?: (merchantId: string, isOpen: boolean) => void;
-  onToggleMerchantDelivery?: (merchantId: string, offersDelivery: boolean) => void;
   onUpdateMerchantNotificationSettings?: (
     merchantId: string,
     updates: {
@@ -116,7 +102,6 @@ interface MerchantWorkspaceProps {
       pushSubscriptionCount?: number;
     }
   ) => void;
-  onSubscriptionUpdated?: (updatedMerchant: MerchantPartner) => void;
   onUpdateStock: (id: string, delta: number) => void;
   onToggleStatus: (id: string) => void;
   onAddListing: (newListing: Omit<MerchantListing, 'id' | 'revenueAed'>) => void;
@@ -141,9 +126,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   initialTab = 'inventory',
   onSelectMerchant,
   onToggleMerchantOpen,
-  onToggleMerchantDelivery,
   onUpdateMerchantNotificationSettings,
-  onSubscriptionUpdated,
   onUpdateStock,
   onToggleStatus,
   onAddListing,
@@ -159,12 +142,83 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   const t = translations[lang];
   const isArabic = lang === 'ar';
 
-  // Resolve live partner record from Firestore-synced merchantPartners
-  const activePartnerRecord = merchantPartners.find(
+  // Resolve live partner record from public /merchants merged with private /merchants_private (API + Firestore)
+  const basePartnerRecord = merchantPartners.find(
     (m) =>
       authenticatedMerchant &&
       (m.id === authenticatedMerchant.merchantId || m.username === authenticatedMerchant.username)
   );
+  const resolvedStoreId = basePartnerRecord?.id || authenticatedMerchant?.merchantId || '';
+  const [privateProfileOverride, setPrivateProfileOverride] = useState<Partial<MerchantPartner> | null>(null);
+
+  useEffect(() => {
+    setPrivateProfileOverride(null);
+    if (!resolvedStoreId) return;
+    let active = true;
+
+    // 1. Authenticated backend API fetch (works with per-restaurant custom session token AND Admin token)
+    (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch(
+          `/api/finance/merchants/${encodeURIComponent(resolvedStoreId)}/private-profile`,
+          { headers }
+        );
+        if (!active || !res.ok) return;
+        const data = (await res.json()) as { success?: boolean; merchant?: MerchantPartner };
+        if (active && data.success && data.merchant) {
+          setPrivateProfileOverride((prev) => ({ ...(prev || {}), ...data.merchant }));
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+    })();
+
+    // 2. Live Firestore subscription to /merchants_private/{merchantId} (for Firebase-authenticated Admin/owner)
+    const unsubPrivate = subscribeToSingleMerchantPrivate(resolvedStoreId, (rec) => {
+      if (!active || !rec) return;
+      setPrivateProfileOverride((prev) => ({
+        ...(prev || {}),
+        ...(rec.username !== undefined ? { username: rec.username } : {}),
+        ...(rec.disabled !== undefined ? { disabled: rec.disabled } : {}),
+        ...(rec.phone !== undefined ? { phone: rec.phone } : {}),
+        ...(rec.notificationEmail !== undefined ? { notificationEmail: rec.notificationEmail } : {}),
+        ...(rec.iban !== undefined ? { iban: rec.iban } : {}),
+        ...(typeof rec.commissionPercent === 'number' ? { commissionPercent: rec.commissionPercent } : {}),
+        ...(typeof rec.totalSalesAed === 'number' ? { totalSalesAed: rec.totalSalesAed } : {}),
+        ...(typeof rec.totalSalesFils === 'number' ? { totalSalesFils: rec.totalSalesFils } : {}),
+        ...(rec.subscriptionTier !== undefined ? { subscriptionTier: rec.subscriptionTier } : {}),
+        ...(rec.subscriptionStatus !== undefined ? { subscriptionStatus: rec.subscriptionStatus } : {}),
+        ...(rec.subscriptionStartedAt !== undefined ? { subscriptionStartedAt: rec.subscriptionStartedAt } : {}),
+        ...(rec.subscriptionRenewsAt !== undefined ? { subscriptionRenewsAt: rec.subscriptionRenewsAt } : {}),
+        ...(rec.autoRenew !== undefined ? { autoRenew: rec.autoRenew } : {}),
+        ...(rec.lastSubscriptionPaymentId !== undefined
+          ? { lastSubscriptionPaymentId: rec.lastSubscriptionPaymentId }
+          : {}),
+        ...(rec.lastSubscriptionAmountAed !== undefined
+          ? { lastSubscriptionAmountAed: rec.lastSubscriptionAmountAed }
+          : {}),
+        ...(rec.subscriptionPaymentProvider !== undefined
+          ? { subscriptionPaymentProvider: rec.subscriptionPaymentProvider }
+          : {}),
+        ...(rec.pushEnabled !== undefined ? { pushEnabled: rec.pushEnabled } : {}),
+        ...(typeof rec.pushSubscriptionCount === 'number'
+          ? { pushSubscriptionCount: rec.pushSubscriptionCount }
+          : {}),
+      }));
+    });
+
+    return () => {
+      active = false;
+      unsubPrivate();
+    };
+  }, [resolvedStoreId]);
+
+  const activePartnerRecord: MerchantPartner | undefined = basePartnerRecord
+    ? { ...basePartnerRecord, ...(privateProfileOverride || {}) }
+    : privateProfileOverride?.id
+      ? (privateProfileOverride as MerchantPartner)
+      : undefined;
   const effectiveCommissionPercent = activePartnerRecord
     ? resolveEffectiveMerchantCommission(activePartnerRecord, platformSettings)
     : platformCommissionPercent;
@@ -176,7 +230,6 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     activePartnerRecord?.neighborhood ||
     (isArabic ? 'رأس الخيمة' : 'Ras Al Khaimah');
   const isStoreOpen = activePartnerRecord ? activePartnerRecord.isOpen !== false : true;
-  const isStoreDeliveryEnabled = Boolean(activePartnerRecord?.offersDelivery);
 
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [editingListingId, setEditingListingId] = useState<string | null>(null);
@@ -185,7 +238,8 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   const [verifiedSuccess, setVerifiedSuccess] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<'inventory' | 'live_orders' | 'subscriptions' | 'settlements'>(initialTab);
+  const [workspaceTab, setWorkspaceTab] = useState<'inventory' | 'live_orders' | 'settlements'>(initialTab);
+  const [settlementPeriod, setSettlementPeriod] = useState<string>('all');
   const [pushStatus, setPushStatus] = useState<{
     configured: boolean;
     enabled: boolean;
@@ -210,28 +264,13 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   );
   const [fallbackEmailSaving, setFallbackEmailSaving] = useState(false);
   const [fallbackEmailFeedback, setFallbackEmailFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [showSubscriptionBanner, setShowSubscriptionBanner] = useState(true);
-  const [subCheckoutLoadingTier, setSubCheckoutLoadingTier] = useState<SubscriptionTierId | null>(null);
-  const [subAutoRenew, setSubAutoRenew] = useState<boolean>(activePartnerRecord?.autoRenew ?? true);
-  const [isSavingAutoRenew, setIsSavingAutoRenew] = useState(false);
-  const [subStatusFeedback, setSubStatusFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [pendingSandboxSub, setPendingSandboxSub] = useState<{
-    intentId: string;
-    tier: SubscriptionTierId;
-    amountAed: number;
-    autoRenew: boolean;
-  } | null>(null);
-  const [isConfirmingSandboxSub, setIsConfirmingSandboxSub] = useState(false);
-  const [isCancellingSub, setIsCancellingSub] = useState(false);
   const [kitchenChimeEnabled, setKitchenChimeEnabled] = useState(true);
   const [chimeTestFeedback, setChimeTestFeedback] = useState<string | null>(null);
   const [isTogglingOpen, setIsTogglingOpen] = useState(false);
-  const [isTogglingDelivery, setIsTogglingDelivery] = useState(false);
   const [showExpiredListings, setShowExpiredListings] = useState(false);
   const [priceValidationError, setPriceValidationError] = useState<string | null>(null);
   const [imageValidationError, setImageValidationError] = useState<string | null>(null);
-  const [bankName, setBankName] = useState('بنك أبوظبي الأول (FAB) / Wio Bank');
-  const [wioIban, setWioIban] = useState(activePartnerRecord?.iban || '');
+  const [statementSuccessMsg, setStatementSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setWorkspaceTab(initialTab);
@@ -527,264 +566,6 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     }
   };
 
-  useEffect(() => {
-    if (typeof activePartnerRecord?.autoRenew === 'boolean') {
-      setSubAutoRenew(activePartnerRecord.autoRenew);
-    }
-  }, [activePartnerRecord?.id, activePartnerRecord?.autoRenew]);
-
-  const handleToggleAutoRenew = async () => {
-    const nextValue = !subAutoRenew;
-    setSubAutoRenew(nextValue);
-    if (!activeStoreId) return;
-    setIsSavingAutoRenew(true);
-    setSubStatusFeedback(null);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/payments/subscription-autorenew', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ merchantId: activeStoreId, autoRenew: nextValue }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success && data.merchant) {
-        onSubscriptionUpdated?.(data.merchant);
-        setSubStatusFeedback({
-          type: 'success',
-          text: nextValue
-            ? isArabic
-              ? 'تم تفعيل التجديد والتحويل التلقائي الشهري لمتجرك.'
-              : 'Monthly automatic renewal enabled for your store.'
-            : isArabic
-              ? 'تم إيقاف التجديد التلقائي الشهري — يمكنك التجديد يدوياً في أي وقت.'
-              : 'Monthly automatic renewal paused — you can renew manually anytime.',
-        });
-      } else {
-        setSubAutoRenew(!nextValue);
-        setSubStatusFeedback({
-          type: 'error',
-          text: data.error || (isArabic ? 'تعذر حفظ إعداد التجديد التلقائي.' : 'Could not save auto-renewal setting.'),
-        });
-      }
-    } catch {
-      setSubAutoRenew(!nextValue);
-      setSubStatusFeedback({
-        type: 'error',
-        text: isArabic ? 'تعذر الاتصال بالخادم لحفظ الإعداد.' : 'Network error while saving auto-renewal.',
-      });
-    } finally {
-      setIsSavingAutoRenew(false);
-    }
-  };
-
-  const handleStartPlanSwitch = async (targetTier: SubscriptionTierId) => {
-    if (!activeStoreId) {
-      setSubStatusFeedback({
-        type: 'error',
-        text: isArabic
-          ? 'يرجى تحديد متجر فعّال من الأعلى أولاً لتغيير باقته.'
-          : 'Please select an active store first before switching plans.',
-      });
-      return;
-    }
-
-    setSubCheckoutLoadingTier(targetTier);
-    setSubStatusFeedback(null);
-    setPendingSandboxSub(null);
-
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/payments/subscription-checkout', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          tier: targetTier,
-          merchantId: activeStoreId,
-          autoRenew: subAutoRenew,
-          originUrl: window.location.origin,
-        }),
-      });
-      const data = await res.json();
-
-      if (!res.ok || !data.success) {
-        setSubStatusFeedback({
-          type: 'error',
-          text: data.error || (isArabic ? 'تعذر بدء عملية تغيير الباقة.' : 'Could not start plan switch checkout.'),
-        });
-        return;
-      }
-
-      if (data.autoActivated && data.merchant) {
-        onSubscriptionUpdated?.(data.merchant);
-        setSubStatusFeedback({
-          type: 'success',
-          text: isArabic
-            ? `تم تغيير وتفعيل باقة ${targetTier.toUpperCase()} لمتجرك بنجاح فوراً!`
-            : `Your store is now active on the ${targetTier.toUpperCase()} plan!`,
-        });
-        return;
-      }
-
-      if (typeof data.redirectUrl === 'string' && data.redirectUrl.startsWith('https://')) {
-        window.location.href = data.redirectUrl;
-        return;
-      }
-
-      if (data.provider === 'sandbox' && data.intentId) {
-        setPendingSandboxSub({
-          intentId: data.intentId,
-          tier: targetTier,
-          amountAed: Number(data.amountAed || 0),
-          autoRenew: Boolean(data.autoRenew ?? subAutoRenew),
-        });
-      }
-    } catch {
-      setSubStatusFeedback({
-        type: 'error',
-        text: isArabic
-          ? 'حدث خطأ أثناء الاتصال ببوابة الدفع. يرجى المحاولة مرة أخرى.'
-          : 'Network error connecting to payment gateway. Please try again.',
-      });
-    } finally {
-      setSubCheckoutLoadingTier(null);
-    }
-  };
-
-  const handleConfirmSandboxSubscription = async () => {
-    if (!pendingSandboxSub || !activeStoreId) return;
-    setIsConfirmingSandboxSub(true);
-    setSubStatusFeedback(null);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/payments/subscription-confirm', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          intentId: pendingSandboxSub.intentId,
-          merchantId: activeStoreId,
-          tier: pendingSandboxSub.tier,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success && data.paid && data.merchant) {
-        onSubscriptionUpdated?.(data.merchant);
-        setPendingSandboxSub(null);
-        setSubStatusFeedback({
-          type: 'success',
-          text: isArabic
-            ? `🎉 تم تغيير باقة متجرك إلى ${pendingSandboxSub.tier.toUpperCase()} وتفعيل جميع مزاياها فوراً!`
-            : `🎉 Your store has switched to the ${pendingSandboxSub.tier.toUpperCase()} plan immediately!`,
-        });
-      } else {
-        setSubStatusFeedback({
-          type: 'error',
-          text: data.error || (isArabic ? 'تعذر تأكيد تفعيل الباقة.' : 'Could not confirm plan activation.'),
-        });
-      }
-    } catch {
-      setSubStatusFeedback({
-        type: 'error',
-        text: isArabic ? 'حدث خطأ أثناء تأكيد الدفع.' : 'Network error while confirming subscription.',
-      });
-    } finally {
-      setIsConfirmingSandboxSub(false);
-    }
-  };
-
-  const handleCancelMonthlySubscription = async () => {
-    if (!activeStoreId) return;
-    setIsCancellingSub(true);
-    setSubStatusFeedback(null);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch('/api/payments/subscription-cancel', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ merchantId: activeStoreId }),
-      });
-      const data = await res.json();
-      if (res.ok && data.success && data.merchant) {
-        setSubAutoRenew(false);
-        onSubscriptionUpdated?.(data.merchant);
-        setSubStatusFeedback({
-          type: 'success',
-          text: isArabic
-            ? 'تم إيقاف التجديد الشهري التلقائي بنجاح. لن يتم خصم مبلغ للشهر القادم، ويمكنك الاشتراك في أي باقة أخرى متى شئت.'
-            : 'Monthly auto-renewal has been stopped. You will not be billed next month and can switch to any plan anytime.',
-        });
-      } else {
-        setSubStatusFeedback({
-          type: 'error',
-          text: data.error || (isArabic ? 'تعذر إيقاف التجديد الشهري.' : 'Could not cancel monthly renewal.'),
-        });
-      }
-    } catch {
-      setSubStatusFeedback({
-        type: 'error',
-        text: isArabic ? 'حدث خطأ أثناء الاتصال بالخادم.' : 'Network error cancelling renewal.',
-      });
-    } finally {
-      setIsCancellingSub(false);
-    }
-  };
-  const [isIbanEditing, setIsIbanEditing] = useState(false);
-  const [statementSuccessMsg, setStatementSuccessMsg] = useState<string | null>(null);
-
-  const activeTier = activePartnerRecord?.subscriptionTier;
-  const activeStorePhone = activePartnerRecord?.phone || authenticatedMerchant?.phone || '';
-  const supportWhatsappDigits = (
-    platformSettings?.supportWhatsappDigits ||
-    DEFAULT_PLATFORM_SETTINGS.supportWhatsappDigits
-  ).replace(/[^0-9]/g, '');
-
-  const subRenewsMs = activePartnerRecord?.subscriptionRenewsAt
-    ? Date.parse(activePartnerRecord.subscriptionRenewsAt)
-    : NaN;
-  const subDaysRemaining = Number.isFinite(subRenewsMs)
-    ? Math.ceil((subRenewsMs - Date.now()) / (24 * 60 * 60 * 1000))
-    : null;
-  const isSubscriptionExpired = Boolean(
-    activeTier &&
-      activeTier !== 'custom' &&
-      (activePartnerRecord?.subscriptionStatus === 'expired' ||
-        (subDaysRemaining !== null && subDaysRemaining <= 0))
-  );
-  const isSubscriptionExpiringSoon = Boolean(
-    activeTier &&
-      activeTier !== 'custom' &&
-      !isSubscriptionExpired &&
-      subDaysRemaining !== null &&
-      subDaysRemaining <= 3
-  );
-
-  // Sync monthly subscription expiry status with server & trigger automatic WhatsApp reminder if expired
-  useEffect(() => {
-    if (!activeStoreId || !activeTier || activeTier === 'custom' || !activePartnerRecord?.subscriptionRenewsAt) {
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      try {
-        const headers = await getAuthHeaders();
-        const res = await fetch('/api/payments/subscription-check-expiry', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ merchantId: activeStoreId }),
-        });
-        const data = await res.json();
-        if (!cancelled && res.ok && data.success && data.merchant && data.expired) {
-          onSubscriptionUpdated?.(data.merchant);
-        }
-      } catch {
-        // Non-blocking background check
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStoreId, activeTier, activePartnerRecord?.subscriptionRenewsAt]);
-
   // Loud 5-Minute Continuous Kitchen Alarm Engine (300 seconds) + Real Browser Notifications
   const ALARM_DURATION_SECONDS = 300; // Full 5 minutes
   const [isAlarmRinging, setIsAlarmRinging] = useState(false);
@@ -1007,40 +788,6 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     }
   };
 
-  const handleToggleStoreDelivery = async () => {
-    if (!activeStoreId || isTogglingDelivery) return;
-    const nextOffersDelivery = !isStoreDeliveryEnabled;
-    setIsTogglingDelivery(true);
-    try {
-      if (onToggleMerchantDelivery) {
-        onToggleMerchantDelivery(activeStoreId, nextOffersDelivery);
-      }
-      void updateMerchantDeliveryStatusInFirestore(activeStoreId, nextOffersDelivery);
-      try {
-        const headers = await getAuthHeaders();
-        await fetch(`/api/finance/merchants/${encodeURIComponent(activeStoreId)}/delivery-status`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ offersDelivery: nextOffersDelivery }),
-        });
-      } catch {
-        // Firestore & UI state already updated
-      }
-      setChimeTestFeedback(
-        nextOffersDelivery
-          ? isArabic
-            ? '🚚 تم تفعيل توصيل المطعم المباشر — سيظهر خيار التوصيل للزبائن عند الطلب من متجرك.'
-            : '🚚 Store direct delivery ENABLED — customers can now choose delivery at checkout.'
-          : isArabic
-            ? '🏪 تم إيقاف التوصيل — ستكون الطلبات للاستلام المباشر من الفرع فقط.'
-            : '🏪 Direct delivery disabled — orders will be self-pickup only.'
-      );
-      setTimeout(() => setChimeTestFeedback(null), 4500);
-    } finally {
-      setIsTogglingDelivery(false);
-    }
-  };
-
   // Automatically trigger 5-minute loud alarm + browser system notification when a new order arrives
   const prevOrdersCountRef = useRef(orders.length);
   useEffect(() => {
@@ -1195,10 +942,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       neighborhood: activePartnerRecord?.neighborhood || prev.neighborhood,
       category: (activePartnerRecord?.category || prev.category) as Category,
     }));
-    if (activePartnerRecord?.iban) {
-      setWioIban(activePartnerRecord.iban);
-    }
-  }, [activeStoreNameAr, activeStoreNameEn, activePartnerRecord?.neighborhood, activePartnerRecord?.category, activePartnerRecord?.iban]);
+  }, [activeStoreNameAr, activeStoreNameEn, activePartnerRecord?.neighborhood, activePartnerRecord?.category]);
 
   const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1408,7 +1152,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     setShowBroadcastModal(false);
   };
 
-  // Exact Integer-Fils Accounting Helper for Every Order (Cash vs Electronic Settlement)
+  // Exact Integer-Fils Accounting Helper for Pay-at-Restaurant Orders
   const computeOrderLedger = (o: Order) => {
     const qty = Math.max(1, o.quantity || 1);
     const merchantSubtotalFils =
@@ -1439,98 +1183,115 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       typeof o.merchantEarningsFils === 'number'
         ? Math.round(o.merchantEarningsFils)
         : Math.max(0, merchantSubtotalFils - commissionFils);
-    const isCash = o.paymentMethod === 'pickup_cash';
 
-    // Cash order: Merchant collects customerPaidFils at counter, keeps merchantNetEarningsFils, owes platform the difference
-    // Online order: Platform collects customerPaidFils online, owes merchant merchantNetEarningsFils
-    const merchantOwesPlatformFils = isCash
-      ? Math.max(0, customerPaidFils - merchantNetEarningsFils)
-      : 0;
-    const platformOwesMerchantFils = isCash
-      ? Math.max(0, merchantNetEarningsFils - customerPaidFils)
-      : merchantNetEarningsFils;
+    // Pay-at-Restaurant model:
+    // Customer pays restaurant directly. Loyalty points discount reduces what the customer pays at the counter,
+    // so Flaster offsets that points discount against the commission owed by the restaurant.
+    // netCommissionDueFils > 0 => restaurant owes Flaster; < 0 => Flaster owes restaurant a loyalty points credit.
+    const netCommissionDueFils = commissionFils - pointsDiscountFils;
+    const merchantOwesFlasterFils = Math.max(0, netCommissionDueFils);
+    const flasterOwesMerchantFils = Math.max(0, -netCommissionDueFils);
 
     return {
-      isCash,
       merchantSubtotalFils,
       platformServiceFeeFils,
+      pointsDiscountFils,
       customerPaidFils,
+      orderCommissionPercent,
       commissionFils,
       merchantNetEarningsFils,
-      merchantOwesPlatformFils,
-      platformOwesMerchantFils,
+      netCommissionDueFils,
+      merchantOwesFlasterFils,
+      flasterOwesMerchantFils,
     };
   };
 
-  const validOrders = orders.filter((o) => o.status !== 'cancelled');
-  const electronicOrders = validOrders.filter((o) => o.paymentMethod !== 'pickup_cash');
-  const cashOrders = validOrders.filter((o) => o.paymentMethod === 'pickup_cash');
+  const isOrderCompleted = (o: Order) =>
+    o.status === 'collected' ||
+    o.workflowStatus === 'completed' ||
+    o.workflowStatus === 'collected';
 
-  const ledgerTotals = validOrders.reduce(
+  // Settlements & commission are calculated STRICTLY from COMPLETED orders
+  const allCompletedOrders = orders.filter(isOrderCompleted);
+  const availablePeriods = Array.from(
+    new Set([
+      new Date().toISOString().slice(0, 7),
+      ...allCompletedOrders
+        .map((o) => (o.createdAt || '').slice(0, 7))
+        .filter((m) => /^\d{4}-\d{2}$/.test(m)),
+    ])
+  ).sort((a, b) => b.localeCompare(a));
+
+  const periodCompletedOrders =
+    settlementPeriod === 'all'
+      ? allCompletedOrders
+      : allCompletedOrders.filter((o) => (o.createdAt || '').slice(0, 7) === settlementPeriod);
+
+  const ledgerTotals = periodCompletedOrders.reduce(
     (acc, o) => {
       const l = computeOrderLedger(o);
       acc.merchantSubtotalFils += l.merchantSubtotalFils;
       acc.customerPaidFils += l.customerPaidFils;
+      acc.pointsDiscountFils += l.pointsDiscountFils;
       acc.commissionFils += l.commissionFils;
       acc.merchantNetEarningsFils += l.merchantNetEarningsFils;
-      acc.merchantOwesPlatformFils += l.merchantOwesPlatformFils;
-      acc.platformOwesMerchantFils += l.platformOwesMerchantFils;
-      if (l.isCash) {
-        acc.cashCollectedFils += l.customerPaidFils;
-      } else {
-        acc.onlineCollectedFils += l.customerPaidFils;
-      }
+      acc.netCommissionDueFils += l.netCommissionDueFils;
       return acc;
     },
     {
       merchantSubtotalFils: 0,
       customerPaidFils: 0,
+      pointsDiscountFils: 0,
       commissionFils: 0,
       merchantNetEarningsFils: 0,
-      merchantOwesPlatformFils: 0,
-      platformOwesMerchantFils: 0,
-      cashCollectedFils: 0,
-      onlineCollectedFils: 0,
+      netCommissionDueFils: 0,
     }
   );
 
-  const totalGrossSales = filsToAed(ledgerTotals.merchantSubtotalFils);
-  const electronicSales = filsToAed(ledgerTotals.onlineCollectedFils);
-  const cashSales = filsToAed(ledgerTotals.cashCollectedFils);
+  const totalCompletedSales = filsToAed(ledgerTotals.merchantSubtotalFils);
+  const totalPointsDiscountAed = filsToAed(ledgerTotals.pointsDiscountFils);
   const platformCommissionTotal = filsToAed(ledgerTotals.commissionFils);
   const merchantNetEarningsTotal = filsToAed(ledgerTotals.merchantNetEarningsFils);
-  const merchantOwesPlatformTotal = filsToAed(ledgerTotals.merchantOwesPlatformFils);
-  const platformOwesMerchantTotal = filsToAed(ledgerTotals.platformOwesMerchantFils);
-  // Positive = Platform owes Merchant; Negative = Merchant owes Platform
-  const netBalanceFils = ledgerTotals.platformOwesMerchantFils - ledgerTotals.merchantOwesPlatformFils;
-  const netBalanceAed = filsToAed(Math.abs(netBalanceFils));
+  // Positive = Commission restaurant owes Flaster; Negative = Loyalty points credit Flaster owes restaurant
+  const netCommissionDueFils = ledgerTotals.netCommissionDueFils;
+  const merchantOwesFlasterAed = filsToAed(Math.max(0, netCommissionDueFils));
+  const flasterOwesMerchantAed = filsToAed(Math.max(0, -netCommissionDueFils));
 
   const handleExportSettlementCSV = () => {
     const headers = [
-      'Order Code',
+      '6-Digit Pickup Code',
       'Date',
       'Food Item',
       'Payment Method',
-      'Customer Paid (AED)',
-      'Merchant Base Price (AED)',
-      `Commission (${effectiveCommissionPercent}%) AED`,
+      'Completed Sales (AED)',
+      'Points Discount (Fils)',
+      'Points Discount (AED)',
+      'Customer Paid at Restaurant (AED)',
+      'Commission Rate (%)',
+      'Gross Commission (AED)',
+      'Commission You Owe Flaster (AED)',
+      'Flaster Credit to Store (AED)',
       'Merchant Net Earnings (AED)',
-      'Merchant Owes Platform - Cash (AED)',
-      'Platform Owes Merchant - Online (AED)',
+      'Status',
     ];
-    const rows = validOrders.map((o) => {
+    const rows = periodCompletedOrders.map((o) => {
       const l = computeOrderLedger(o);
+      const displayCode = o.pickupCode || o.code;
       return [
-        `"${o.code}"`,
+        `"${displayCode}"`,
         `"${new Date(o.createdAt).toLocaleDateString()}"`,
         `"${(isArabic ? o.item.title.ar : o.item.title.en).replace(/"/g, '""')}"`,
-        `"${l.isCash ? 'Cash on Pickup' : 'Online Payment'}"`,
-        filsToAed(l.customerPaidFils).toFixed(2),
+        `"Pay at Restaurant"`,
         filsToAed(l.merchantSubtotalFils).toFixed(2),
+        l.pointsDiscountFils,
+        filsToAed(l.pointsDiscountFils).toFixed(2),
+        filsToAed(l.customerPaidFils).toFixed(2),
+        l.orderCommissionPercent,
         filsToAed(l.commissionFils).toFixed(2),
+        filsToAed(l.merchantOwesFlasterFils).toFixed(2),
+        filsToAed(l.flasterOwesMerchantFils).toFixed(2),
         filsToAed(l.merchantNetEarningsFils).toFixed(2),
-        filsToAed(l.merchantOwesPlatformFils).toFixed(2),
-        filsToAed(l.platformOwesMerchantFils).toFixed(2),
+        `"Completed"`,
       ].join(',');
     });
     const csvString = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
@@ -1538,12 +1299,12 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.setAttribute('download', `Flaster_Store_Settlement_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', `Flaster_Store_Commission_${settlementPeriod}_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    setStatementSuccessMsg(isArabic ? '✓ تم تصدير كشف الحساب والتسوية المالية بنجاح!' : '✓ Settlement statement exported successfully!');
+    setStatementSuccessMsg(isArabic ? '✓ تم تصدير كشف العمولة والمبيعات المكتملة بنجاح!' : '✓ Completed-orders commission statement exported!');
     setTimeout(() => setStatementSuccessMsg(null), 4000);
   };
 
@@ -1676,8 +1437,8 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
             </h1>
             <p className="text-xs text-[#78716C]">
               {isArabic
-                ? 'أضف منتجاتك أو عروضك بصورها الحقيقية، حدد الأسعار والكميات، استقبل الطلبات فورياً، وتابع أرباحك وحساب النقدي والإلكتروني لحظياً'
-                : 'List your products and offers with real photos, set prices and stock, receive instant orders, and track cash vs online settlements live'}
+                ? 'أضف منتجاتك أو عروضك بصورها الحقيقية، حدد الأسعار والكميات، استقبل طلبات الاستلام والدفع عند المطعم، وتابع كشف عمولة فلاستر شهرياً'
+                : 'List your products and offers with real photos, set prices and stock, manage pay-at-restaurant pickup orders, and track your Flaster commission statement'}
             </p>
           </div>
         </div>
@@ -1704,30 +1465,6 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   : isArabic
                     ? 'حالة المتجر: مغلق 🔴 (اضغط للفتح)'
                     : 'Store: CLOSED 🔴 (Tap to Open)'}
-              </span>
-            </button>
-          )}
-
-          {activeStoreId && (
-            <button
-              type="button"
-              disabled={isTogglingDelivery}
-              onClick={() => void handleToggleStoreDelivery()}
-              className={`flex-1 md:flex-initial h-11 px-4 rounded-xl font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap border-2 ${
-                isStoreDeliveryEnabled
-                  ? 'bg-[#6E8462] hover:bg-[#5B7050] text-white border-[#4F6345]'
-                  : 'bg-white hover:bg-stone-50 text-[#1C1917] border-[#EAE4DC]'
-              }`}
-            >
-              <Truck className="w-4 h-4" />
-              <span>
-                {isStoreDeliveryEnabled
-                  ? isArabic
-                    ? 'توصيل المطعم: متاح 🚚 (اضغط للإيقاف)'
-                    : 'Store Delivery: ON 🚚 (Tap to Disable)'
-                  : isArabic
-                    ? 'توصيل المطعم: غير متاح 🏪 (اضغط للتفعيل)'
-                    : 'Store Delivery: OFF 🏪 (Tap to Enable)'}
               </span>
             </button>
           )}
@@ -1783,209 +1520,104 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* MONTHLY SUBSCRIPTION EXPIRED / EXPIRING SOON NOTIFICATION BANNER (Always visible on all partner tabs) */}
-      {(isSubscriptionExpired || isSubscriptionExpiringSoon) && (
-        <div
-          className={`rounded-2xl p-4 sm:p-5 shadow-md flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-2 animate-in fade-in ${
-            isSubscriptionExpired
-              ? 'bg-gradient-to-r from-[#7F141F] via-[#9E1B28] to-[#B91C1C] border-[#F4C430] text-white'
-              : 'bg-gradient-to-r from-amber-50 via-[#FFF8E7] to-white border-[#F4C430] text-[#1C1917]'
-          }`}
-        >
-          <div className="flex items-start gap-3">
-            <div
-              className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 shadow-sm ${
-                isSubscriptionExpired ? 'bg-[#F4C430] text-[#1C1917]' : 'bg-[#9E1B28] text-[#F4C430]'
-              }`}
-            >
-              <BellRing className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <div className="font-headline font-extrabold text-sm sm:text-base">
-                {isSubscriptionExpired
-                  ? isArabic
-                    ? `⏰ انتهى اشتراكك الشهري في باقة ${String(activeTier).toUpperCase()} — اشترك معنا مرة ثانية!`
-                    : `⏰ Your Monthly ${String(activeTier).toUpperCase()} Plan Has Expired — Renew Now!`
-                  : isArabic
-                    ? `🔔 تذكير: اشتراكك الشهري في باقة ${String(activeTier).toUpperCase()} ينتهي خلال ${Math.max(1, subDaysRemaining || 1)} أيام`
-                    : `🔔 Reminder: Your ${String(activeTier).toUpperCase()} Plan Expires in ${Math.max(1, subDaysRemaining || 1)} Days`}
-              </div>
-              <p
-                className={`text-xs leading-relaxed ${
-                  isSubscriptionExpired ? 'text-amber-100' : 'text-[#57534E]'
-                }`}
-              >
-                {isSubscriptionExpired
-                  ? isArabic
-                    ? 'انتهت فترتك الشهرية (30 يوم). جدّد اشتراكك الآن بضغطة زر عبر زينا (Ziina) أو بدّل لباقة Normal أو Pro أو Max لاستمرار مزايا متجرك.'
-                    : 'Your 30-day cycle has ended. Renew in one click via Ziina or switch to Normal, Pro, or Max to keep your store perks active.'
-                  : isArabic
-                    ? 'جدّد اشتراكك الشهري عبر زينا (Ziina) أو اختر باقة أخرى (Normal / Pro / Max) قبل انتهاء الفترة الشهرية.'
-                    : 'Renew your monthly plan via Ziina or switch tiers before your current 30-day cycle ends.'}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0 w-full md:w-auto">
-            <button
-              type="button"
-              onClick={() => setWorkspaceTab('subscriptions')}
-              className={`flex-1 md:flex-initial px-4 py-2.5 rounded-xl font-headline font-extrabold text-xs shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2 ${
-                isSubscriptionExpired
-                  ? 'bg-[#F4C430] hover:bg-amber-300 text-[#1C1917]'
-                  : 'bg-[#9E1B28] hover:bg-[#7F141F] text-white'
-              }`}
-            >
-              <CreditCard className="w-4 h-4" />
-              <span>
-                {isSubscriptionExpired
-                  ? isArabic
-                    ? 'اشترك معنا مرة ثانية عبر زينا'
-                    : 'Renew via Ziina Now'
-                  : isArabic
-                    ? 'تجديد أو تغيير الباقة عبر زينا'
-                    : 'Renew / Switch via Ziina'}
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* PARTNER-ONLY SUBSCRIPTION PLANS NOTIFICATION BANNER (Strictly Hidden from Consumers) */}
-      {showSubscriptionBanner && workspaceTab !== 'subscriptions' && !isSubscriptionExpired && (
-        <div className="rounded-2xl bg-gradient-to-r from-[#FFF8E7] via-[#FEF3C7] to-[#FFFDF9] border-2 border-[#F4C430] p-4 sm:p-5 shadow-xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#9E1B28] text-[#F4C430] flex items-center justify-center shrink-0 shadow-sm">
-              <Crown className="w-5 h-5" />
-            </div>
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-headline font-extrabold text-sm text-[#1C1917]">
-                  {isArabic
-                    ? '📢 إشعار حصري للشركاء: تتوفر باقات اشتراك مميزة لمتجرك (Normal / Pro / Max)'
-                    : '📢 Partner Notice: Store Subscription Plans Available (Normal / Pro / Max)'}
-                </span>
-                {activeTier && activeTier !== 'custom' && (
-                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-extrabold">
-                    {isArabic ? `باقتك الحالية: ${activeTier.toUpperCase()}` : `Current Plan: ${activeTier.toUpperCase()}`}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-[#57534E] leading-relaxed">
-                {isArabic
-                  ? 'اختر ما يناسب متجرك: تخفيض العمولة (Normal)، أو إضافة متجرك ورفع صورك من فريقنا (Pro)، أو إبراز متجرك ومنتجاتك في الواجهة الإعلانية الرئيسية للتطبيق (Max).'
-                  : 'Choose what fits your store: reduced commission (Normal), full store & photo setup by our team (Pro), or main homepage advertising showcase (Max).'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 w-full md:w-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => setWorkspaceTab('subscriptions')}
-              className="flex-1 md:flex-initial px-4 py-2.5 rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] text-white font-headline font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-all whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#F4C430]" />
-              <span>{isArabic ? 'عرض باقات وأسعار المتاجر' : 'View Store Plans & Pricing'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowSubscriptionBanner(false)}
-              className="w-9 h-9 rounded-xl bg-white/80 hover:bg-white border border-amber-300 text-stone-600 flex items-center justify-center cursor-pointer shrink-0"
-              title={isArabic ? 'إخفاء الإشعار' : 'Dismiss'}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Real-Time Mini-Store Earnings & Cash/Electronic Settlement KPI Strip */}
+      {/* Real-Time Pay-at-Restaurant KPI Strip (Completed Orders Only) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 font-metric">
-        {/* Card 1: Total Store Net Earnings */}
+        {/* Card 1: Completed Sales */}
+        <div className="bg-[#FFFDF9] rounded-xl p-5 border border-[#EAE4DC] shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-[#78716C] font-sans">
+            <span>{isArabic ? 'المبيعات المكتملة (الدفع عند المطعم)' : 'Completed Sales (Pay at Restaurant)'}</span>
+            <TrendingUp className="w-4 h-4 text-[#059669]" />
+          </div>
+          <div className="text-2xl font-extrabold text-[#1C1917] tabular-nums">
+            {totalCompletedSales.toFixed(2)}{' '}
+            <span className="text-xs font-semibold text-[#059669]">{t.currency}</span>
+          </div>
+          <p className="text-[11px] text-[#78716C] font-sans">
+            {isArabic
+              ? `${periodCompletedOrders.length} طلب مكتمل تم استلامه`
+              : `${periodCompletedOrders.length} completed orders`}
+          </p>
+        </div>
+
+        {/* Card 2: Total Store Net Earnings */}
         <div className="bg-[#FFFDF9] rounded-xl p-5 border border-[#EAE4DC] shadow-xs space-y-1.5">
           <div className="flex items-center justify-between text-xs text-[#78716C] font-sans">
             <span>{isArabic ? 'صافي أرباح متجرك' : 'Your Net Earnings'}</span>
             <DollarSign className="w-4 h-4 text-[#059669]" />
           </div>
-          <div className="text-2xl font-extrabold text-[#1C1917] tabular-nums">
+          <div className="text-2xl font-extrabold text-[#059669] tabular-nums">
             {merchantNetEarningsTotal.toFixed(2)}{' '}
             <span className="text-xs font-semibold text-[#059669]">{t.currency}</span>
           </div>
           <p className="text-[11px] text-[#78716C] font-sans">
             {isArabic
-              ? `من ${validOrders.length} حجز (بعد خصم عمولة ${effectiveCommissionPercent}%)`
-              : `From ${validOrders.length} bookings (after ${effectiveCommissionPercent}% fee)`}
+              ? `بعد احتساب عمولة فلاستر (${effectiveCommissionPercent}%)`
+              : `After Flaster commission (${effectiveCommissionPercent}%)`}
           </p>
         </div>
 
-        {/* Card 2: Cash Orders — What Merchant Owes Platform */}
-        <div className="bg-amber-50/70 rounded-xl p-5 border border-amber-300 shadow-xs space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-amber-950 font-sans font-bold">
-            <span>{isArabic ? 'عليك تدفعه لنا (الدفع النقدي)' : 'You Owe Us (Cash Orders)'}</span>
-            <ArrowUpRight className="w-4 h-4 text-[#DC2626]" />
-          </div>
-          <div className="text-2xl font-extrabold text-[#DC2626] tabular-nums">
-            {merchantOwesPlatformTotal.toFixed(2)}{' '}
-            <span className="text-xs font-semibold">{t.currency}</span>
-          </div>
-          <p className="text-[11px] text-amber-900 font-sans">
-            {isArabic
-              ? `استلمت ${cashSales.toFixed(2)} د.إ كاش (${cashOrders.length} طلب)`
-              : `Collected ${cashSales.toFixed(2)} AED cash (${cashOrders.length} orders)`}
-          </p>
-        </div>
-
-        {/* Card 3: Electronic Orders — What Platform Owes Merchant */}
-        <div className="bg-emerald-50/70 rounded-xl p-5 border border-emerald-300 shadow-xs space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-emerald-950 font-sans font-bold">
-            <span>{isArabic ? 'علينا ندفعه لك (الدفع الإلكتروني)' : 'We Owe You (Online Orders)'}</span>
-            <ArrowDownLeft className="w-4 h-4 text-[#059669]" />
-          </div>
-          <div className="text-2xl font-extrabold text-[#059669] tabular-nums">
-            {platformOwesMerchantTotal.toFixed(2)}{' '}
-            <span className="text-xs font-semibold">{t.currency}</span>
-          </div>
-          <p className="text-[11px] text-emerald-900 font-sans">
-            {isArabic
-              ? `مبيعات إلكترونية ${electronicSales.toFixed(2)} د.إ (${electronicOrders.length} طلب)`
-              : `Online sales ${electronicSales.toFixed(2)} AED (${electronicOrders.length} orders)`}
-          </p>
-        </div>
-
-        {/* Card 4: Net Final Settlement + Active Items */}
-        <div className="bg-[#FFFDF9] rounded-xl p-5 border border-[#EAE4DC] shadow-xs space-y-1.5">
-          <div className="flex items-center justify-between text-xs text-[#78716C] font-sans font-bold">
-            <span>{isArabic ? 'صافي التسوية النهائي' : 'Net Final Balance'}</span>
-            <Wallet className="w-4 h-4 text-[#1C1917]" />
+        {/* Card 3: Commission You Owe Flaster (or Flaster Loyalty Credit) */}
+        <div
+          className={`rounded-xl p-5 border shadow-xs space-y-1.5 ${
+            netCommissionDueFils >= 0
+              ? 'bg-amber-50/70 border-amber-300'
+              : 'bg-emerald-50/70 border-emerald-300'
+          }`}
+        >
+          <div
+            className={`flex items-center justify-between text-xs font-sans font-bold ${
+              netCommissionDueFils >= 0 ? 'text-amber-950' : 'text-emerald-950'
+            }`}
+          >
+            <span>
+              {netCommissionDueFils >= 0
+                ? isArabic
+                  ? 'العمولة المستحقة لفلاستر'
+                  : 'Commission You Owe Flaster'
+                : isArabic
+                  ? 'رصيد مستحق لمتجرك (نقاط الولاء)'
+                  : 'Flaster Owes Your Store (Points Credit)'}
+            </span>
+            <Wallet className={`w-4 h-4 ${netCommissionDueFils >= 0 ? 'text-[#DC2626]' : 'text-[#059669]'}`} />
           </div>
           <div
             className={`text-2xl font-extrabold tabular-nums ${
-              netBalanceFils > 0
-                ? 'text-[#059669]'
-                : netBalanceFils < 0
-                  ? 'text-[#DC2626]'
-                  : 'text-[#1C1917]'
+              netCommissionDueFils >= 0 ? 'text-[#DC2626]' : 'text-[#059669]'
             }`}
           >
-            {netBalanceAed.toFixed(2)} <span className="text-xs font-semibold">{t.currency}</span>
+            {(netCommissionDueFils >= 0 ? merchantOwesFlasterAed : flasterOwesMerchantAed).toFixed(2)}{' '}
+            <span className="text-xs font-semibold">{t.currency}</span>
+          </div>
+          <p className="text-[11px] text-[#57534E] font-sans">
+            {totalPointsDiscountAed > 0
+              ? isArabic
+                ? `العمولة ${platformCommissionTotal.toFixed(2)} - خصم نقاط ${totalPointsDiscountAed.toFixed(2)} د.إ`
+                : `Commission ${platformCommissionTotal.toFixed(2)} − Points ${totalPointsDiscountAed.toFixed(2)} AED`
+              : isArabic
+                ? 'تُحتسب فقط على الطلبات المكتملة'
+                : 'Calculated strictly on completed orders'}
+          </p>
+        </div>
+
+        {/* Card 4: Active Items & Stock */}
+        <div className="bg-[#FFFDF9] rounded-xl p-5 border border-[#EAE4DC] shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-[#78716C] font-sans font-bold">
+            <span>{isArabic ? 'الأصناف النشطة والطلبات الجارية' : 'Active Items & Open Orders'}</span>
+            <Layers className="w-4 h-4 text-[#1C1917]" />
+          </div>
+          <div className="text-2xl font-extrabold text-[#1C1917] tabular-nums">
+            {activeListingsCount}{' '}
+            <span className="text-xs font-semibold text-[#78716C]">{isArabic ? 'صنف' : 'items'}</span>
           </div>
           <p className="text-[11px] font-sans font-semibold text-[#57534E]">
-            {netBalanceFils > 0
-              ? isArabic
-                ? 'المستحق لك للتحويل من المنصة'
-                : 'Net payout due to your store'
-              : netBalanceFils < 0
-                ? isArabic
-                  ? 'المستحق عليك تحويله للمنصة'
-                  : 'Net balance payable to Flaster'
-                : isArabic
-                  ? `${activeListingsCount} أصناف معروضة • ${totalStockLeft} قطعة متوفرة`
-                  : `${activeListingsCount} active items • ${totalStockLeft} in stock`}
+            {isArabic
+              ? `${totalStockLeft} قطعة متوفرة • ${activeOrdersCount} طلب قيد التجهيز`
+              : `${totalStockLeft} in stock • ${activeOrdersCount} active orders`}
           </p>
         </div>
       </div>
 
-      {/* Workspace Navigation Tabs */}
+      {/* Workspace Navigation Tabs (Subscriptions & Delivery Hidden) */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#CBD5E1] pb-2">
         <div className="flex flex-wrap items-center gap-2">
           
@@ -2022,18 +1654,6 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
           </button>
 
           <button
-            onClick={() => setWorkspaceTab('subscriptions')}
-            className={`px-4 py-2.5 rounded-xl font-headline font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
-              workspaceTab === 'subscriptions'
-                ? 'bg-[#9E1B28] text-white shadow-md'
-                : 'bg-amber-50 text-amber-950 hover:bg-amber-100 border border-amber-300'
-            }`}
-          >
-            <Crown className={`w-4 h-4 ${workspaceTab === 'subscriptions' ? 'text-[#F4C430]' : 'text-[#9E1B28]'}`} />
-            <span>{isArabic ? 'باقات وأسعار المتاجر' : 'Store Plans & Pricing'}</span>
-          </button>
-
-          <button
             onClick={() => setWorkspaceTab('settlements')}
             className={`px-4 py-2.5 rounded-xl font-headline font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
               workspaceTab === 'settlements'
@@ -2042,7 +1662,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
             }`}
           >
             <Banknote className="w-4 h-4 text-[#059669]" />
-            <span>{isArabic ? 'حسابات المتجر والتسويات البنكية' : 'Store Bank & Settlements'}</span>
+            <span>{isArabic ? 'كشف العمولة والمبيعات المكتملة' : 'Commission Statement'}</span>
           </button>
         </div>
 
@@ -2552,15 +2172,31 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
           {/* Orders Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {orders.map((order) => {
-              const isCollected = order.status === 'collected';
+              const isCollected = isOrderCompleted(order);
+              const isCancelled = order.status === 'cancelled' || order.workflowStatus === 'cancelled';
               const title = isArabic ? order.item.title.ar : order.item.title.en;
-              const currentStatus = order.workflowStatus || (isCollected ? 'collected' : 'ready');
+              const currentStatus = isCancelled
+                ? 'cancelled'
+                : isCollected
+                  ? 'completed'
+                  : order.workflowStatus || 'placed';
+              const pickupCode6 = order.pickupCode || order.code;
+              const statusLabel =
+                currentStatus === 'placed' || currentStatus === 'new'
+                  ? isArabic ? 'تم الطلب (جديد)' : 'PLACED'
+                  : currentStatus === 'accepted' || currentStatus === 'preparing'
+                    ? isArabic ? 'مقبول' : 'ACCEPTED'
+                    : currentStatus === 'ready'
+                      ? isArabic ? 'جاهز للاستلام' : 'READY'
+                      : currentStatus === 'completed'
+                        ? isArabic ? 'مكتمل' : 'COMPLETED'
+                        : isArabic ? 'ملغي' : 'CANCELLED';
 
               return (
                 <div 
                   key={order.id}
                   className={`bg-[#FFFDF9] rounded-xl border p-5 shadow-xs space-y-4 transition-all ${
-                    currentStatus === 'new'
+                    currentStatus === 'placed' || currentStatus === 'new'
                       ? 'border-[#DC2626] ring-2 ring-red-500/15'
                       : 'border-[#EAE4DC]'
                   }`}
@@ -2568,12 +2204,12 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   {/* Top Card Badge & Timestamp */}
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                      <span className="font-metric font-extrabold text-sm text-[#059669] bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
-                        {order.code}
+                      <span className="font-metric font-extrabold text-sm text-[#059669] bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200 tracking-wider">
+                        #{pickupCode6}
                       </span>
-                      {currentStatus === 'new' && (
+                      {(currentStatus === 'placed' || currentStatus === 'new') && (
                         <span className="bg-[#DC2626] text-white font-bold text-[10px] px-2 py-0.5 rounded-full animate-pulse">
-                          {isArabic ? 'طلب جديد وارد' : 'New Order'}
+                          {isArabic ? 'طلب جديد' : 'New'}
                         </span>
                       )}
                     </div>
@@ -2593,67 +2229,65 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                     </p>
                   </div>
 
-                  {/* Fulfillment mode: Strictly Self-Pickup */}
+                  {/* Fulfillment mode: Direct Restaurant Pickup */}
                   <div className="p-2.5 rounded-lg text-xs font-semibold flex items-center justify-between bg-emerald-50 text-emerald-900 border border-emerald-200">
                     <div className="flex items-center gap-2">
                       <Store className="w-4 h-4 text-emerald-600" />
-                      <span>{isArabic ? 'استلام شخصي من الكاونتر فقط' : 'Self-Pickup at Counter'}</span>
+                      <span>{isArabic ? 'استلام مباشر من المطعم' : 'Direct Restaurant Pickup'}</span>
                     </div>
                     <span className="font-metric text-[11px] font-bold">
                       {order.pickupStart} - {order.pickupEnd}
                     </span>
                   </div>
 
-                  {/* Payment Method & Exact Per-Order Settlement Breakdown */}
+                  {/* Payment Method & Pay-at-Restaurant Commission Breakdown */}
                   {(() => {
                     const ledger = computeOrderLedger(order);
                     return (
                       <div className="space-y-2">
                         <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-[#FAF7F2] border border-[#EAE4DC]">
                           <span className="text-[#78716C] flex items-center gap-1 font-medium">
-                            <CreditCard className="w-3.5 h-3.5" />
+                            <Banknote className="w-3.5 h-3.5" />
                             {isArabic ? 'طريقة الدفع:' : 'Payment:'}
                           </span>
-                          <span className={`font-bold px-2 py-0.5 rounded text-[10px] ${
-                            ledger.isCash
-                              ? 'text-amber-900 bg-amber-100 border border-amber-300'
-                              : 'text-emerald-900 bg-emerald-100 border border-emerald-300'
-                          }`}>
-                            {ledger.isCash
-                              ? (isArabic ? 'نقداً عند الاستلام بالفرع' : 'Cash on Pickup')
-                              : (isArabic ? 'مدفوع إلكترونياً للمنصة' : 'Paid Online')}
+                          <span className="font-bold px-2 py-0.5 rounded text-[10px] text-amber-900 bg-amber-100 border border-amber-300">
+                            {isArabic ? 'الدفع عند المطعم' : 'Pay at Restaurant'}
                           </span>
                         </div>
 
-                        <div
-                          className={`p-2.5 rounded-lg border text-[11px] font-metric space-y-1 ${
-                            ledger.isCash
-                              ? 'bg-amber-50/70 border-amber-300 text-amber-950'
-                              : 'bg-emerald-50/70 border-emerald-300 text-emerald-950'
-                          }`}
-                        >
+                        <div className="p-2.5 rounded-lg border text-[11px] font-metric space-y-1 bg-amber-50/70 border-amber-300 text-amber-950">
                           <div className="flex justify-between">
-                            <span className="font-sans">{isArabic ? 'صافي ربح متجرك:' : 'Your Net Profit:'}</span>
+                            <span className="font-sans">{isArabic ? 'صافي ربح متجرك:' : 'Your Net Earnings:'}</span>
                             <strong className="text-[#059669] tabular-nums">
                               +{filsToAed(ledger.merchantNetEarningsFils).toFixed(2)} {t.currency}
                             </strong>
                           </div>
-                          {ledger.isCash ? (
+                          {ledger.pointsDiscountFils > 0 && (
+                            <div className="flex justify-between">
+                              <span className="font-sans text-amber-900">
+                                {isArabic ? 'خصم نقاط ولاء العميل:' : 'Customer Points Discount:'}
+                              </span>
+                              <strong className="text-amber-900 tabular-nums">
+                                -{filsToAed(ledger.pointsDiscountFils).toFixed(2)} {t.currency}
+                              </strong>
+                            </div>
+                          )}
+                          {ledger.netCommissionDueFils >= 0 ? (
                             <div className="flex justify-between">
                               <span className="font-sans font-bold text-[#DC2626]">
-                                {isArabic ? 'عليك تدفعه لنا (نقدي):' : 'You Owe Flaster (Cash):'}
+                                {isArabic ? 'عمولة مستحقة لفلاستر:' : 'Commission Owed to Flaster:'}
                               </span>
                               <strong className="text-[#DC2626] tabular-nums">
-                                {filsToAed(ledger.merchantOwesPlatformFils).toFixed(2)} {t.currency}
+                                {filsToAed(ledger.merchantOwesFlasterFils).toFixed(2)} {t.currency}
                               </strong>
                             </div>
                           ) : (
                             <div className="flex justify-between">
                               <span className="font-sans font-bold text-[#059669]">
-                                {isArabic ? 'علينا ندفعه لك (إلكتروني):' : 'Flaster Owes You (Online):'}
+                                {isArabic ? 'رصيد لك من فلاستر (نقاط):' : 'Flaster Owes You (Points):'}
                               </span>
                               <strong className="text-[#059669] tabular-nums">
-                                +{filsToAed(ledger.platformOwesMerchantFils).toFixed(2)} {t.currency}
+                                +{filsToAed(ledger.flasterOwesMerchantFils).toFixed(2)} {t.currency}
                               </strong>
                             </div>
                           )}
@@ -2666,79 +2300,73 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   <div className="p-3 bg-[#FAF7F2] rounded-lg text-[11px] text-[#44403C] space-y-1 border border-[#EAE4DC]">
                     <div className="flex justify-between">
                       <span className="text-[#78716C]">{isArabic ? 'الزبون:' : 'Customer:'}</span>
-                      <strong className="text-[#1C1917]">{order.customerName || 'زبون معتمد'}</strong>
+                      <strong className="text-[#1C1917]">{order.customerName || (isArabic ? 'زبون' : 'Customer')}</strong>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#78716C]">{isArabic ? 'الهاتف:' : 'Phone:'}</span>
-                      <span className="font-metric font-semibold text-[#1C1917]">{order.customerPhone || '+971 50 123 4567'}</span>
+                      <span className="font-metric font-semibold text-[#1C1917]" dir="ltr">{order.customerPhone || '—'}</span>
                     </div>
                   </div>
 
-                  {/* Status Stepper Progression */}
+                  {/* Simplified Order Stages: Placed -> Accepted -> Ready -> Completed / Cancelled */}
                   <div className="space-y-2 pt-1 border-t border-[#EAE4DC]">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold text-[#78716C] uppercase tracking-wider block">
-                        {isArabic ? 'مرحلة تجهيز وتسليم الطلب:' : 'Order Processing Stage:'}
+                        {isArabic ? 'حالة الطلب:' : 'Order Stage:'}
                       </span>
-                      <span className="font-metric text-[10px] font-bold text-[#DC2626]">
-                        {currentStatus.toUpperCase()}
+                      <span className={`font-metric text-[10px] font-bold ${isCancelled ? 'text-red-600' : isCollected ? 'text-emerald-700' : 'text-[#DC2626]'}`}>
+                        {statusLabel}
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-1 text-center">
-                      <button
-                        onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'accepted')}
-                        className={`py-1.5 px-0.5 rounded text-[10px] font-bold transition-all border cursor-pointer ${
-                          currentStatus === 'accepted' || currentStatus === 'preparing'
-                            ? 'bg-amber-400 text-stone-950 border-amber-500 shadow-xs'
-                            : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
-                        }`}
-                      >
-                        {isArabic ? 'قبول وتجهيز ✓' : 'Accept ✓'}
-                      </button>
+                    {!isCancelled && (
+                      <div className="grid grid-cols-3 gap-1.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'accepted')}
+                          className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                            currentStatus === 'accepted' || currentStatus === 'preparing'
+                              ? 'bg-amber-400 text-stone-950 border-amber-500 shadow-xs'
+                              : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
+                          }`}
+                        >
+                          {isArabic ? 'قبول ✓' : 'Accept ✓'}
+                        </button>
 
-                      <button
-                        onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'ready')}
-                        className={`py-1.5 px-0.5 rounded text-[10px] font-bold transition-all border cursor-pointer ${
-                          currentStatus === 'ready'
-                            ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
-                            : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
-                        }`}
-                      >
-                        {isArabic ? 'جاهز 📦' : 'Ready 📦'}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'ready')}
+                          className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                            currentStatus === 'ready'
+                              ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
+                              : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
+                          }`}
+                        >
+                          {isArabic ? 'جاهز 📦' : 'Ready 📦'}
+                        </button>
 
-                      <button
-                        onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'picked_up')}
-                        className={`py-1.5 px-0.5 rounded text-[10px] font-bold transition-all border cursor-pointer ${
-                          currentStatus === 'picked_up' || currentStatus === 'delivered'
-                            ? 'bg-[#DC2626] text-white border-red-700 shadow-xs'
-                            : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
-                        }`}
-                      >
-                        {isArabic ? 'تم الاستلام 🛍️' : 'Picked Up 🛍️'}
-                      </button>
-
-                      <button
-                        onClick={() => onMarkOrderCollected(order.id)}
-                        className={`py-1.5 px-0.5 rounded text-[10px] font-bold transition-all border cursor-pointer ${
-                          isCollected || currentStatus === 'completed' || currentStatus === 'collected'
-                            ? 'bg-[#059669] text-white border-emerald-600 shadow-xs'
-                            : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
-                        }`}
-                      >
-                        {isArabic ? 'مكتمل ✓' : 'Completed ✓'}
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() => onMarkOrderCollected(order.id)}
+                          className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                            isCollected
+                              ? 'bg-[#059669] text-white border-emerald-600 shadow-xs'
+                              : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-emerald-50'
+                          }`}
+                        >
+                          {isArabic ? 'مكتمل ✓' : 'Completed ✓'}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* 1-Click WhatsApp update to Customer */}
                   <div className="pt-1">
                     <a
-                      href={`https://wa.me/${(order.customerPhone || '971501234567').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                      href={`https://wa.me/${(order.customerPhone || '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
                         isArabic
-                          ? `مرحباً ${order.customerName || 'عزيزنا الزبون'}! طلبك #${order.code} من متجرنا (${activeStoreNameAr || 'فلاستر'}) أصبح جاهزاً للاستلام الآن خلال الموعد (${order.pickupStart} - ${order.pickupEnd}). نتطلع لاستقبالك!`
-                          : `Hello ${order.customerName || 'customer'}! Your order #${order.code} from our store is ready for pickup during ${order.pickupStart}-${order.pickupEnd}. See you soon!`
+                          ? `مرحباً ${order.customerName || 'عزيزنا الزبون'}! طلبك برمز الاستلام ${pickupCode6} من (${activeStoreNameAr || 'فلاستر'}) أصبح جاهزاً للاستلام خلال (${order.pickupStart} - ${order.pickupEnd}). الدفع عند المطعم. نتطلع لاستقبالك!`
+                          : `Hello ${order.customerName || 'customer'}! Your order (6-digit pickup code ${pickupCode6}) from ${activeStoreNameEn || 'our restaurant'} is ready for pickup during ${order.pickupStart}-${order.pickupEnd}. Pay directly at the restaurant. See you soon!`
                       )}`}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -2757,374 +2385,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         </div>
       )}
 
-      {/* TAB 2.5: PARTNER-ONLY SUBSCRIPTION PLANS & PRICING (Hidden from Consumers) */}
-      {workspaceTab === 'subscriptions' && (
-        <div className="space-y-6 animate-in fade-in">
-          <div className="bg-gradient-to-r from-[#7F141F] via-[#9E1B28] to-[#B45309] rounded-2xl p-6 sm:p-8 text-white shadow-md space-y-2.5">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#F4C430] text-[#1C1917] text-xs font-extrabold">
-              <Crown className="w-4 h-4 text-[#9E1B28]" />
-              <span>{isArabic ? 'اشتراكات شهرية عبر زينا (Ziina) — خاصة بالمتاجر' : 'Monthly Partner Plans via Ziina UAE'}</span>
-            </div>
-            <h3 className="font-headline font-extrabold text-xl sm:text-2xl text-white">
-              {isArabic ? 'باقات الاشتراك الشهري للمتاجر (Normal / Pro / Max)' : 'Monthly Store Subscription Plans (Normal / Pro / Max)'}
-            </h3>
-            <p className="text-xs sm:text-sm text-amber-100 max-w-3xl leading-relaxed">
-              {isArabic
-                ? 'اضغط للدفع الفوري عبر بوابة زينا (Ziina) المربوطة بالمنصة (Apple Pay أو البطاقة). وعند انتهاء الفترة الشهرية (30 يوم) يصلك إشعار مباشر في البوابة وعلى الواتساب لتجديد اشتراكك أو التبديل بحرية بين Normal و Pro و Max.'
-                : 'Pay instantly via our connected Ziina UAE gateway (Apple Pay or Card). When your 30-day monthly period ends, you receive an automatic reminder to renew or freely switch between Normal, Pro, and Max.'}
-            </p>
-          </div>
-
-          {/* Active Plan Summary & Monthly Expiry Status */}
-          <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-bold text-[#78716C]">
-                    {isArabic ? 'باقة متجرك الحالية:' : 'Current Store Plan:'}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-lg bg-[#9E1B28] text-[#F4C430] text-xs font-extrabold">
-                    {activeTier && activeTier !== 'custom'
-                      ? activeTier.toUpperCase()
-                      : isArabic
-                        ? 'الباقة الأساسية (بدون اشتراك)'
-                        : 'Standard (No Plan)'}
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold font-metric">
-                    {isArabic ? `العمولة: ${effectiveCommissionPercent}%` : `Commission: ${effectiveCommissionPercent}%`}
-                  </span>
-                  {activeTier && activeTier !== 'custom' && (
-                    <span
-                      className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border ${
-                        isSubscriptionExpired
-                          ? 'bg-red-50 text-[#9E1B28] border-red-300'
-                          : isSubscriptionExpiringSoon
-                            ? 'bg-amber-50 text-amber-900 border-amber-300'
-                            : 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                      }`}
-                    >
-                      {isSubscriptionExpired
-                        ? isArabic
-                          ? 'انتهت الفترة الشهرية — بحاجة للتجديد'
-                          : 'Expired — Renew Now'
-                        : subDaysRemaining !== null
-                          ? isArabic
-                            ? `فعّال • متبقي ${subDaysRemaining} يوم`
-                            : `Active • ${subDaysRemaining} days left`
-                          : isArabic
-                            ? 'اشتراك فعّال ✓'
-                            : 'Active ✓'}
-                    </span>
-                  )}
-                </div>
-                {activePartnerRecord?.subscriptionRenewsAt && (
-                  <p className="text-[11px] text-[#57534E]">
-                    {isSubscriptionExpired
-                      ? isArabic
-                        ? 'انتهت الفترة الشهرية في:'
-                        : 'Monthly period ended on:'
-                      : isArabic
-                        ? 'تاريخ انتهاء الفترة الشهرية (تنبيه التجديد):'
-                        : 'Monthly period ends on:'}{' '}
-                    <span className="font-bold font-metric">
-                      {new Date(activePartnerRecord.subscriptionRenewsAt).toLocaleDateString(
-                        isArabic ? 'ar-AE' : 'en-AE',
-                        { year: 'numeric', month: 'short', day: 'numeric' }
-                      )}
-                    </span>
-                    <span className="mx-1.5 text-[#78716C]">• Ziina UAE</span>
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                {/* Expiry Reminder Notification Toggle */}
-                <button
-                  type="button"
-                  onClick={handleToggleAutoRenew}
-                  disabled={isSavingAutoRenew}
-                  className={`flex items-center gap-3 px-4 py-2.5 rounded-xl border transition-all cursor-pointer ${
-                    subAutoRenew
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                      : 'bg-[#FAF7F2] border-[#EAE4DC] text-[#57534E]'
-                  }`}
-                >
-                  <div
-                    className={`w-10 h-5 rounded-full relative transition-colors ${
-                      subAutoRenew ? 'bg-[#059669]' : 'bg-stone-300'
-                    }`}
-                  >
-                    <span
-                      className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow-xs transition-all ${
-                        subAutoRenew ? 'right-0.5' : 'left-0.5'
-                      }`}
-                    />
-                  </div>
-                  <div className="text-start">
-                    <div className="text-xs font-extrabold">
-                      {isArabic ? 'إشعار انتهاء الاشتراك الشهري' : 'Monthly Expiry Reminder'}
-                    </div>
-                    <div className="text-[10px] text-[#78716C]">
-                      {subAutoRenew
-                        ? isArabic
-                          ? 'مفعّل — إشعار تلقائي عند انتهاء الـ 30 يوم'
-                          : 'Active — automatic alert when 30 days end'
-                        : isArabic
-                          ? 'متوقف مؤقتاً'
-                          : 'Paused'}
-                    </div>
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] text-[11px] text-[#57534E] leading-relaxed flex items-start gap-2.5">
-              <CreditCard className="w-4 h-4 text-[#9E1B28] shrink-0 mt-0.5" />
-              <span>
-                {isArabic
-                  ? 'الدفع المباشر عبر زينا (Ziina): اختر الباقة التي تناسبك هذا الشهر (Normal أو Pro أو Max) وادفع فوراً عبر زينا. وبعد انتهاء 30 يوماً سيصلك إشعار بأن اشتراكك انتهى لتجدد أو تغيّر باقتك لأي باقة أخرى بضغطة زر.'
-                  : 'Direct Ziina UAE Payment: Pick your preferred tier for the month (Normal, Pro, or Max) and pay directly via Ziina. After 30 days you will get an expiry alert so you can renew or switch to any plan in one click.'}
-              </span>
-            </div>
-
-            {subStatusFeedback && (
-              <div
-                className={`p-3.5 rounded-xl text-xs font-bold flex items-center gap-2 border animate-in fade-in ${
-                  subStatusFeedback.type === 'success'
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                    : 'bg-red-50 border-red-300 text-red-900'
-                }`}
-              >
-                {subStatusFeedback.type === 'success' ? (
-                  <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
-                ) : (
-                  <AlertCircle className="w-4 h-4 text-[#9E1B28] shrink-0" />
-                )}
-                <span>{subStatusFeedback.text}</span>
-              </div>
-            )}
-
-            {/* Sandbox Confirmation Panel (only displayed when preview has no live Ziina key) */}
-            {pendingSandboxSub && (
-              <div className="p-4 rounded-xl bg-amber-50 border-2 border-[#F4C430] space-y-3 animate-in fade-in">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-extrabold text-[#1C1917]">
-                      {isArabic
-                        ? `تأكيد الاشتراك الشهري في باقة ${pendingSandboxSub.tier.toUpperCase()} (${pendingSandboxSub.amountAed} د.إ / شهرياً)`
-                        : `Confirm Monthly ${pendingSandboxSub.tier.toUpperCase()} Plan (${pendingSandboxSub.amountAed} AED / month)`}
-                    </div>
-                    <p className="text-[11px] text-[#57534E]">
-                      {isArabic
-                        ? 'وضع المعاينة الفوري: اضغط تأكيد لتجربة الاشتراك وتفعيله لمدة 30 يوماً الآن. على الموقع الرسمي المربوط بـ Ziina سيفتح هذا الزر صفحة الدفع في زينا مباشرة.'
-                        : 'Preview mode: click confirm to activate this 30-day plan now. On your live site connected to Ziina, this opens Ziina checkout directly.'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPendingSandboxSub(null)}
-                      disabled={isConfirmingSandboxSub}
-                      className="px-3.5 py-2 rounded-lg bg-white border border-[#EAE4DC] text-xs font-bold text-[#57534E] hover:bg-stone-50 cursor-pointer"
-                    >
-                      {isArabic ? 'إلغاء' : 'Cancel'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmSandboxSubscription}
-                      disabled={isConfirmingSandboxSub}
-                      className="px-4 py-2 rounded-lg bg-[#9E1B28] hover:bg-[#7F141F] text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="w-4 h-4 text-[#F4C430]" />
-                      <span>
-                        {isConfirmingSandboxSub
-                          ? isArabic
-                            ? 'جاري التفعيل...'
-                            : 'Activating...'
-                          : isArabic
-                            ? 'تأكيد وتفعيل الباقة (30 يوم)'
-                            : 'Confirm & Activate (30 Days)'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {(['normal', 'pro', 'max'] as SubscriptionTierId[]).map((tierId) => {
-              const tierRanks: Record<SubscriptionTierId, number> = { normal: 1, pro: 2, max: 3 };
-              const currentRank =
-                activeTier === 'normal' || activeTier === 'pro' || activeTier === 'max'
-                  ? tierRanks[activeTier]
-                  : 0;
-              const targetRank = tierRanks[tierId];
-              const isDowngrade = currentRank > 0 && targetRank < currentRank;
-              const isUpgrade = currentRank > 0 && targetRank > currentRank;
-              const livePlan = platformSettings?.subscriptionPlans?.[tierId];
-              const details = getPlanDisplayDetails(tierId, livePlan);
-              const isCurrentPlan = activeTier === tierId;
-              const isMax = tierId === 'max';
-              const isPro = tierId === 'pro';
-              const isLoadingThis = subCheckoutLoadingTier === tierId;
-              const storeLabel = activeStoreNameAr || activeStoreNameEn || (isArabic ? 'متجري' : 'My Store');
-              const subscribeWhatsappUrl = `https://wa.me/${supportWhatsappDigits}?text=${encodeURIComponent(
-                isArabic
-                  ? `مرحباً إدارة فلاستر، لدي استفسار بخصوص باقة ${details.name} لمتجر "${storeLabel}".`
-                  : `Hello Flaster Admin, I have a question about the ${details.name} plan for "${storeLabel}".`
-              )}`;
-
-              return (
-                <div
-                  key={tierId}
-                  className={`rounded-2xl p-6 flex flex-col justify-between space-y-5 border-2 transition-all shadow-xs ${
-                    isMax
-                      ? 'bg-gradient-to-b from-[#FFFDF5] to-white border-[#9E1B28] shadow-md'
-                      : isPro
-                        ? 'bg-[#FFFDF9] border-[#F4C430]'
-                        : 'bg-[#FFFDF9] border-[#EAE4DC]'
-                  }`}
-                >
-                  <div className="space-y-4">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-headline font-black text-xl text-[#1C1917]">
-                            {details.name}
-                          </h4>
-                          {isMax && (
-                            <span className="px-2 py-0.5 rounded-md bg-[#9E1B28] text-[#F4C430] text-[10px] font-extrabold flex items-center gap-1">
-                              <Megaphone className="w-3 h-3" />
-                              <span>{isArabic ? 'واجهة إعلانية' : 'Ad Showcase'}</span>
-                            </span>
-                          )}
-                          {isPro && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-950 border border-amber-300 text-[10px] font-extrabold">
-                              {isArabic ? 'تجهيز وصور من فريقنا' : 'Managed Setup'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs font-bold text-[#9E1B28] mt-1">
-                          {isArabic ? details.taglineAr : details.taglineEn}
-                        </p>
-                      </div>
-
-                      {isCurrentPlan && (
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-extrabold shrink-0">
-                          {isArabic ? 'باقتك الحالية ✓' : 'Active ✓'}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Live Price & Commission Box pulled directly from Firestore */}
-                    <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] space-y-2">
-                      {typeof details.priceAed === 'number' ? (
-                        <div className="flex items-baseline justify-between">
-                          <span className="text-xs font-bold text-[#78716C]">
-                            {isArabic ? 'اشتراك شهري متجدد:' : 'Monthly Auto-Renew:'}
-                          </span>
-                          <div className="font-metric">
-                            <span className="text-2xl font-black text-[#1C1917] tabular-nums">
-                              {details.priceAed}
-                            </span>{' '}
-                            <span className="text-xs font-bold text-[#57534E]">
-                              {isArabic ? 'د.إ / كل شهر' : 'AED / mo'}
-                            </span>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="text-xs font-bold text-[#57534E]">
-                          {isArabic
-                            ? 'سعر الباقة يُحدَّد مباشرة من إدارة المنصة — تواصل معنا للتفعيل.'
-                            : 'Pricing is configured live by Admin — contact us to activate.'}
-                        </p>
-                      )}
-
-                      {typeof details.commissionPercent === 'number' && (
-                        <div className="flex items-center justify-between pt-2 border-t border-[#EAE4DC] text-xs">
-                          <span className="font-semibold text-[#78716C]">
-                            {isArabic ? 'نسبة العمولة على الطلبات الجديدة:' : 'Commission on new orders:'}
-                          </span>
-                          <span className="font-metric font-extrabold text-[#059669] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
-                            {details.commissionPercent}%
-                          </span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Value-Added Perks List */}
-                    <ul className="space-y-2.5 text-xs text-[#292524]">
-                      {(isArabic ? details.featuresAr : details.featuresEn).map((feat, idx) => (
-                        <li key={idx} className="flex items-start gap-2">
-                          <span className="w-5 h-5 rounded-full bg-emerald-100 text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
-                            <Check className="w-3 h-3" />
-                          </span>
-                          <span className="font-semibold leading-relaxed">{feat}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      disabled={isLoadingThis || typeof details.priceAed !== 'number'}
-                      onClick={() => handleStartPlanSwitch(tierId)}
-                      className={`w-full py-3 px-4 rounded-xl font-headline font-extrabold text-xs flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                        isCurrentPlan
-                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                          : isMax
-                            ? 'bg-[#9E1B28] hover:bg-[#7F141F] text-white'
-                            : isPro
-                              ? 'bg-[#F4C430] hover:bg-amber-400 text-[#1C1917]'
-                              : 'bg-stone-900 hover:bg-stone-800 text-white'
-                      }`}
-                    >
-                      <CreditCard className="w-4 h-4" />
-                      <span>
-                        {isLoadingThis
-                          ? isArabic
-                            ? 'جاري تجهيز الاشتراك الشهري...'
-                            : 'Preparing monthly plan...'
-                          : isCurrentPlan
-                            ? isArabic
-                              ? `باقتك الحالية — تجديد مبكر (${details.name})`
-                              : `Current Plan — Renew Early (${details.name})`
-                            : isDowngrade
-                              ? isArabic
-                                ? `التبديل إلى باقة ${details.name} (شهرياً)`
-                                : `Switch to ${details.name} (Monthly)`
-                              : isUpgrade
-                                ? isArabic
-                                  ? `ترقية إلى باقة ${details.name} (شهرياً)`
-                                  : `Upgrade to ${details.name} (Monthly)`
-                                : isArabic
-                                  ? `اشترك في ${details.name} (يتجدد شهرياً)`
-                                  : `Subscribe to ${details.name} (Monthly)`}
-                      </span>
-                    </button>
-
-                    <a
-                      href={subscribeWhatsappUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full py-2 px-3 rounded-lg bg-[#FAF7F2] hover:bg-stone-100 border border-[#EAE4DC] text-[#57534E] font-bold text-[11px] flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <MessageSquare className="w-3.5 h-3.5 text-[#059669]" />
-                      <span>
-                        {isArabic ? 'استفسار عبر واتساب الإدارة' : 'Ask Admin on WhatsApp'}
-                      </span>
-                    </a>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 3: Honest Bank Account Details & Financial Settlement Records */}
+      {/* TAB 3: Pay-at-Restaurant Commission Statement (Completed Orders Only) */}
       {workspaceTab === 'settlements' && (
         <div className="space-y-6 animate-in fade-in">
           
@@ -3134,25 +2395,38 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
               <div className="space-y-1">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-300 text-stone-950 text-xs font-extrabold">
                   <Banknote className="w-4 h-4 text-red-700" />
-                  <span>{isArabic ? 'سجل التسويات المالية وحساب المتجر البنكي' : 'Store Financial Settlement Records'}</span>
+                  <span>{isArabic ? 'كشف عمولة فلاستر (الدفع عند المطعم)' : 'Flaster Commission Statement (Pay at Restaurant)'}</span>
                 </div>
                 <h3 className="font-headline font-bold text-xl sm:text-2xl text-white">
-                  {isArabic ? 'كشف حساب المبيعات وصافي مستحقات المتجر' : 'Store Sales & Net Payout Statement'}
+                  {isArabic ? 'العمولة المستحقة لفلاستر حسب الفترة' : 'Commission You Owe Flaster by Period'}
                 </h3>
                 <p className="text-xs text-amber-100 max-w-2xl">
                   {isArabic
-                    ? `يحسب هذا الجدول تلقائياً إجمالي المبيعات، والمدفوعات الإلكترونية عبر بوابة زينا (Ziina)، والمقبوضات النقدية، ويخصم نسبة العمولة (${effectiveCommissionPercent}%) ليظهر لك الصافي بدقة.`
-                    : `Automatically calculates gross sales, online Ziina payments, cash collected, and nets the ${effectiveCommissionPercent}% platform fee.`}
+                    ? `يُحسب هذا الكشف على الطلبات المكتملة فقط (الدفع يتم مباشرة عند المطعم). يتم خصم أي خصومات نقاط ولاء استخدمها العملاء من العمولة المستحقة (${effectiveCommissionPercent}%).`
+                    : `Calculated strictly from Completed orders (customers pay directly at your restaurant). Any customer loyalty points discount is automatically deducted from your ${effectiveCommissionPercent}% commission.`}
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={settlementPeriod}
+                  onChange={(e) => setSettlementPeriod(e.target.value)}
+                  className="h-10 px-3 rounded-xl bg-white/95 text-[#1C1917] font-metric font-bold text-xs border border-white/60 shadow-sm cursor-pointer"
+                  aria-label={isArabic ? 'اختر الفترة الشهرية' : 'Select statement period'}
+                >
+                  <option value="all">{isArabic ? 'كافة الفترات' : 'All Periods'}</option>
+                  {availablePeriods.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {ym}
+                    </option>
+                  ))}
+                </select>
                 <button
                   onClick={handleExportSettlementCSV}
                   className="px-4 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-headline font-bold text-xs flex items-center gap-2 shadow-lg transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
-                  <span>{isArabic ? 'تنزيل كشف الحساب (Excel/CSV)' : 'Export Statement (CSV)'}</span>
+                  <span>{isArabic ? 'تنزيل كشف العمولة (CSV)' : 'Export Statement (CSV)'}</span>
                 </button>
               </div>
             </div>
@@ -3165,218 +2439,157 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
             )}
           </div>
 
-          {/* Honest, Editable Bank Account Record Card */}
-          <div className="bg-[#FFFDF9] rounded-xl border border-[#EAE4DC] p-6 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EAE4DC] pb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-xl bg-amber-100 text-[#DC2626] flex items-center justify-center font-bold text-lg border border-amber-300">
-                  <Building2 className="w-6 h-6" />
-                </div>
-                <div>
-                  <h4 className="font-headline font-bold text-sm text-[#1C1917]">
-                    {isArabic ? 'بيانات الحساب البنكي للمتجر (لحفظ رقم الـ IBAN للتحويل)' : 'Saved Store Bank Details (IBAN Record)'}
-                  </h4>
-                  <p className="text-xs text-[#78716C]">
-                    {isArabic ? 'سجّل هنا اسم البنك ورقم الآيبان (IBAN) الخاص بالمتجر للرجوع إليه عند تحويل المستحقات الأسبوعية' : 'Record your store bank name and UAE IBAN here for weekly payout transfers'}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsIbanEditing(!isIbanEditing)}
-                className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 cursor-pointer transition-colors"
-              >
-                {isIbanEditing ? (isArabic ? 'إغلاق التعديل' : 'Cancel Edit') : (isArabic ? 'تعديل بيانات البنك ✎' : 'Edit Bank Info ✎')}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-1">
-                <span className="text-[#78716C] block font-semibold">{isArabic ? 'اسم البنك:' : 'Bank Name:'}</span>
-                {isIbanEditing ? (
-                  <input
-                    type="text"
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-white border border-[#EAE4DC] rounded-lg text-xs text-[#1C1917]"
-                  />
-                ) : (
-                  <strong className="text-[#1C1917] block text-sm">{bankName}</strong>
-                )}
-              </div>
-
-              <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-1">
-                <span className="text-[#78716C] block font-semibold">{isArabic ? 'رقم الآيبان المسجل (IBAN):' : 'Saved IBAN:'}</span>
-                {isIbanEditing ? (
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={wioIban}
-                      onChange={(e) => setWioIban(e.target.value)}
-                      className="px-2.5 py-1.5 bg-white border border-[#EAE4DC] rounded-lg font-metric text-xs flex-1 text-[#1C1917]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsIbanEditing(false);
-                        setStatementSuccessMsg(isArabic ? '✓ تم حفظ بيانات الحساب البنكي والآيبان بنجاح!' : '✓ Bank details saved!');
-                        setTimeout(() => setStatementSuccessMsg(null), 3500);
-                      }}
-                      className="px-3 py-1.5 bg-[#059669] text-white rounded-lg font-bold text-xs cursor-pointer"
-                    >
-                      {isArabic ? 'حفظ ✓' : 'Save ✓'}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between">
-                    <strong className="font-metric text-sm text-[#1C1917] tracking-wider">{wioIban}</strong>
-                  </div>
-                )}
-              </div>
-
-              <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-1">
-                <span className="text-[#78716C] block font-semibold">{isArabic ? 'بوابة الدفع الإلكتروني المرتبطة:' : 'Online Payment Gateway:'}</span>
-                <strong className="text-[#059669] block text-sm">
-                  {isArabic ? 'بوابة الدفع الإلكتروني المعتمدة (Ziina API v2 / Apple Pay & Cards)' : 'Certified Payment Gateway (Ziina API v2 / Apple Pay & Cards)'}
-                </strong>
-              </div>
-            </div>
-          </div>
-
-          {/* Financial Breakdown KPI Cards: Cash vs Online Settlement */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 font-metric">
+          {/* Pay-at-Restaurant Financial Breakdown KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-metric">
             
             <div className="bg-[#FFFDF9] rounded-xl p-4 border border-[#EAE4DC] shadow-xs space-y-1">
-              <span className="text-xs text-[#78716C] block">{isArabic ? 'صافي أرباح متجرك' : 'Your Net Earnings'}</span>
-              <div className="text-xl font-bold text-[#059669]">
-                {merchantNetEarningsTotal.toFixed(2)} <span className="text-xs font-semibold text-[#059669]">{t.currency}</span>
-              </div>
-              <span className="text-[10px] text-[#78716C] block">
-                {isArabic ? `من إجمالي مبيعات ${totalGrossSales.toFixed(2)} د.إ` : `From ${totalGrossSales.toFixed(2)} AED sales`}
+              <span className="text-xs text-[#78716C] block">
+                {isArabic ? 'المبيعات المكتملة بالفرع' : 'Completed Store Sales'}
               </span>
-            </div>
-
-            <div className="bg-emerald-50/70 rounded-xl p-4 border border-emerald-200 shadow-xs space-y-1">
-              <span className="text-xs text-emerald-900 font-bold block">{isArabic ? 'علينا ندفعه لك (إلكتروني)' : 'Platform Owes You (Online)'}</span>
-              <div className="text-xl font-bold text-[#059669]">
-                {platformOwesMerchantTotal.toFixed(2)} <span className="text-xs font-semibold text-[#059669]">{t.currency}</span>
+              <div className="text-xl font-bold text-[#1C1917]">
+                {totalCompletedSales.toFixed(2)} <span className="text-xs font-semibold text-[#78716C]">{t.currency}</span>
               </div>
-              <span className="text-[10px] text-emerald-800 block">
-                {electronicOrders.length} {isArabic ? `طلب إلكتروني (${electronicSales.toFixed(2)} د.إ)` : `online (${electronicSales.toFixed(2)} AED)`}
-              </span>
-            </div>
-
-            <div className="bg-red-50/70 rounded-xl p-4 border border-red-200 shadow-xs space-y-1">
-              <span className="text-xs text-red-900 font-bold block">{isArabic ? 'عليك تدفعه لنا (نقدي)' : 'You Owe Platform (Cash)'}</span>
-              <div className="text-xl font-bold text-[#DC2626]">
-                {merchantOwesPlatformTotal.toFixed(2)} <span className="text-xs font-semibold text-[#DC2626]">{t.currency}</span>
-              </div>
-              <span className="text-[10px] text-red-800 block">
-                {cashOrders.length} {isArabic ? `طلب نقدي (${cashSales.toFixed(2)} د.إ)` : `cash (${cashSales.toFixed(2)} AED)`}
+              <span className="text-[10px] text-[#059669] font-semibold block">
+                {periodCompletedOrders.length} {isArabic ? 'طلب مكتمل • الدفع عند المطعم' : 'completed • Pay at Restaurant'}
               </span>
             </div>
 
             <div className="bg-[#FFFDF9] rounded-xl p-4 border border-[#EAE4DC] shadow-xs space-y-1">
-              <span className="text-xs text-[#78716C] block">{isArabic ? `عمولة المنصة (${effectiveCommissionPercent}%)` : `Platform Fee (${effectiveCommissionPercent}%)`}</span>
+              <span className="text-xs text-[#78716C] block">
+                {isArabic ? `إجمالي العمولة (${effectiveCommissionPercent}%)` : `Gross Commission (${effectiveCommissionPercent}%)`}
+              </span>
               <div className="text-xl font-bold text-[#1C1917]">
                 {platformCommissionTotal.toFixed(2)} <span className="text-xs font-semibold text-[#78716C]">{t.currency}</span>
               </div>
-              <span className="text-[10px] text-[#78716C] block">{validOrders.length} {isArabic ? 'طلب معتمد' : 'valid orders'}</span>
+              <span className="text-[10px] text-[#78716C] block">
+                {isArabic ? 'قبل تسوية خصم نقاط الولاء' : 'Before loyalty points adjustment'}
+              </span>
             </div>
 
-            <div className={`rounded-xl p-4 border shadow-xs space-y-1 ${
-              netBalanceFils >= 0
-                ? 'bg-emerald-50 border-emerald-300'
-                : 'bg-amber-50 border-amber-300'
-            }`}>
-              <span className={`text-xs font-bold block ${
-                netBalanceFils >= 0 ? 'text-emerald-900' : 'text-amber-950'
-              }`}>
-                {netBalanceFils >= 0
-                  ? (isArabic ? 'صافي التسوية: علينا لك' : 'Net: Platform Pays You')
-                  : (isArabic ? 'صافي التسوية: عليك لنا' : 'Net: You Pay Platform')}
+            <div className="bg-amber-50/70 rounded-xl p-4 border border-amber-200 shadow-xs space-y-1">
+              <span className="text-xs text-amber-950 font-bold block">
+                {isArabic ? 'تسوية خصم نقاط الولاء' : 'Loyalty Points Adjustment'}
               </span>
-              <div className={`text-2xl font-black ${
-                netBalanceFils >= 0 ? 'text-[#059669]' : 'text-amber-800'
-              }`}>
-                {netBalanceAed.toFixed(2)} <span className="text-xs font-semibold">{t.currency}</span>
+              <div className="text-xl font-bold text-amber-800">
+                -{totalPointsDiscountAed.toFixed(2)} <span className="text-xs font-semibold text-amber-800">{t.currency}</span>
+              </div>
+              <span className="text-[10px] text-amber-900 block">
+                {isArabic ? 'تتحمله فلاستر وتخصمه من عمولتك' : 'Covered by Flaster & credited to you'}
+              </span>
+            </div>
+
+            <div
+              className={`rounded-xl p-4 border shadow-xs space-y-1 ${
+                netCommissionDueFils >= 0
+                  ? 'bg-red-50/80 border-red-300'
+                  : 'bg-emerald-50 border-emerald-300'
+              }`}
+            >
+              <span
+                className={`text-xs font-bold block ${
+                  netCommissionDueFils >= 0 ? 'text-red-900' : 'text-emerald-900'
+                }`}
+              >
+                {netCommissionDueFils >= 0
+                  ? isArabic
+                    ? 'العمولة المستحقة لفلاستر'
+                    : 'Commission You Owe Flaster'
+                  : isArabic
+                    ? 'رصيد مستحق لمتجرك من فلاستر'
+                    : 'Flaster Owes Your Store'}
+              </span>
+              <div
+                className={`text-2xl font-black ${
+                  netCommissionDueFils >= 0 ? 'text-[#DC2626]' : 'text-[#059669]'
+                }`}
+              >
+                {(netCommissionDueFils >= 0 ? merchantOwesFlasterAed : flasterOwesMerchantAed).toFixed(2)}{' '}
+                <span className="text-xs font-semibold">{t.currency}</span>
               </div>
               <span className="text-[10px] text-[#57534E] font-semibold block">
-                {netBalanceFils >= 0
-                  ? (isArabic ? 'يُحوَّل لحساب متجرك' : 'Transfer to your bank')
-                  : (isArabic ? 'مستحق التحويل للمنصة' : 'Due to Flaster')}
+                {netCommissionDueFils >= 0
+                  ? isArabic
+                    ? `صافي أرباحك المحتفظ بها: ${merchantNetEarningsTotal.toFixed(2)} د.إ`
+                    : `Your net retained earnings: ${merchantNetEarningsTotal.toFixed(2)} AED`
+                  : isArabic
+                    ? 'خصم نقاط العملاء تجاوز العمولة — رصيد لك عند فلاستر'
+                    : 'Points discounts exceeded commission — credit due to you'}
               </span>
             </div>
 
           </div>
 
-          {/* Orders Financial Audit Table */}
+          {/* Completed Orders Commission Audit Table */}
           <div className="bg-[#FFFDF9] rounded-xl border border-[#EAE4DC] overflow-hidden shadow-xs">
             <div className="px-5 py-4 border-b border-[#EAE4DC] flex items-center justify-between">
               <h4 className="font-headline font-bold text-sm text-[#1C1917] flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4 text-[#DC2626]" />
-                <span>{isArabic ? 'كشف حساب الطلبات (نقدي vs إلكتروني)' : 'Order Settlement Ledger (Cash vs Online)'}</span>
+                <span>
+                  {isArabic
+                    ? 'سجل الطلبات المكتملة واحتساب العمولة'
+                    : 'Completed Orders Commission Ledger'}
+                </span>
               </h4>
-              <span className="font-metric text-xs text-[#78716C]">{validOrders.length} {isArabic ? 'طلب' : 'orders'}</span>
+              <span className="font-metric text-xs text-[#78716C]">
+                {periodCompletedOrders.length} {isArabic ? 'طلب مكتمل' : 'completed orders'}
+              </span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-start">
                 <thead className="bg-[#FAF7F2] border-b border-[#EAE4DC] text-[#78716C] font-bold uppercase text-[10px]">
                   <tr>
-                    <th className="px-4 py-3">{isArabic ? 'رقم الطلب' : 'Code'}</th>
-                    <th className="px-4 py-3">{isArabic ? 'المنتج / العرض' : 'Product / Item'}</th>
-                    <th className="px-4 py-3">{isArabic ? 'طريقة الدفع' : 'Payment'}</th>
-                    <th className="px-4 py-3 text-end">{isArabic ? 'سعر المنتج' : 'Item Base'}</th>
-                    <th className="px-4 py-3 text-end">{isArabic ? 'صافي ربحك' : 'Your Profit'}</th>
-                    <th className="px-4 py-3 text-end">{isArabic ? 'التسوية (لنا / لك)' : 'Settlement'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'رمز الاستلام' : 'Pickup Code'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'المنتج / العرض' : 'Item'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'الدفع' : 'Payment'}</th>
+                    <th className="px-4 py-3 text-end">{isArabic ? 'المبيعات' : 'Sales'}</th>
+                    <th className="px-4 py-3 text-end">{isArabic ? 'خصم النقاط' : 'Points Adj.'}</th>
+                    <th className="px-4 py-3 text-end">{isArabic ? 'عمولة مستحقة لفلاستر' : 'Net Due to Flaster'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAE4DC] font-metric">
-                  {validOrders.length === 0 ? (
+                  {periodCompletedOrders.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-[#78716C] font-sans">
                         {isArabic
-                          ? 'لا توجد طلبات مسجلة لهذا المتجر حتى الآن.'
-                          : 'No orders recorded for this store yet.'}
+                          ? 'لا توجد طلبات مكتملة في هذه الفترة حتى الآن.'
+                          : 'No completed orders recorded in this period yet.'}
                       </td>
                     </tr>
                   ) : (
-                    validOrders.map((order) => {
+                    periodCompletedOrders.map((order) => {
                       const l = computeOrderLedger(order);
+                      const displayCode = order.pickupCode || order.code;
 
                       return (
                         <tr key={order.id} className="hover:bg-[#FAF7F2] transition-colors">
-                          <td className="px-4 py-3 font-bold text-[#1C1917]">{order.code}</td>
-                          <td className="px-4 py-3 text-[#57534E]">
+                          <td className="px-4 py-3 font-bold text-[#1C1917]">#{displayCode}</td>
+                          <td className="px-4 py-3 text-[#57534E] font-sans">
                             {isArabic ? order.item.title.ar : order.item.title.en} × {order.quantity}
                           </td>
-                          <td className="px-4 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              l.isCash ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
-                            }`}>
-                              {l.isCash ? (isArabic ? 'نقدي بالفرع' : 'Cash') : (isArabic ? 'دفع إلكتروني' : 'Online')}
+                          <td className="px-4 py-3 font-sans">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900">
+                              {isArabic ? 'الدفع عند المطعم' : 'Pay at Restaurant'}
                             </span>
                           </td>
                           <td className="px-4 py-3 text-end font-semibold text-[#1C1917]">
                             {filsToAed(l.merchantSubtotalFils).toFixed(2)} AED
                           </td>
-                          <td className="px-4 py-3 text-end font-bold text-[#059669]">
-                            {filsToAed(l.merchantNetEarningsFils).toFixed(2)} AED
+                          <td className="px-4 py-3 text-end font-semibold text-amber-800">
+                            {l.pointsDiscountFils > 0
+                              ? `-${filsToAed(l.pointsDiscountFils).toFixed(2)} AED`
+                              : '0.00 AED'}
                           </td>
                           <td className="px-4 py-3 text-end font-bold">
-                            {l.isCash ? (
+                            {l.netCommissionDueFils >= 0 ? (
                               <span className="text-[#DC2626]">
-                                {isArabic
-                                  ? `عليك لنا: ${filsToAed(l.merchantOwesPlatformFils).toFixed(2)} د.إ`
-                                  : `You owe: ${filsToAed(l.merchantOwesPlatformFils).toFixed(2)} AED`}
+                                {filsToAed(l.merchantOwesFlasterFils).toFixed(2)} AED ({l.orderCommissionPercent}%)
                               </span>
                             ) : (
                               <span className="text-[#059669]">
                                 {isArabic
-                                  ? `علينا لك: ${filsToAed(l.platformOwesMerchantFils).toFixed(2)} د.إ`
-                                  : `We owe you: ${filsToAed(l.platformOwesMerchantFils).toFixed(2)} AED`}
+                                  ? `رصيد لك: +${filsToAed(l.flasterOwesMerchantFils).toFixed(2)} د.إ`
+                                  : `Flaster credit: +${filsToAed(l.flasterOwesMerchantFils).toFixed(2)} AED`}
                               </span>
                             )}
                           </td>
@@ -3973,10 +3186,10 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                 </div>
                 <div>
                   <h3 className="font-headline font-extrabold text-base text-[#1C1917]">
-                    {isArabic ? 'التحقق من تذكرة الزبون وتسليم الطلب' : 'Verify Customer Pass & Handover'}
+                    {isArabic ? 'التحقق من رمز الاستلام (6 أرقام) وإكمال الطلب' : 'Verify 6-Digit Pickup Code & Complete Order'}
                   </h3>
                   <p className="text-xs text-[#78716C]">
-                    {isArabic ? 'اكتب رقم التذكرة أو اضغط على زر التسليم بجانب الطلب مباشرة' : 'Enter ticket code or tap Hand Over next to the order'}
+                    {isArabic ? 'أدخل رمز الاستلام المكوّن من 6 أرقام أو اضغط إكمال بجانب الطلب' : 'Enter the customer’s 6-digit pickup code or tap Hand Over below'}
                   </p>
                 </div>
               </div>
@@ -4003,24 +3216,24 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                 <div className="w-20 h-20 border-2 border-emerald-400/70 rounded-lg relative flex items-center justify-center mb-1.5">
                   <div className="w-full h-full bg-emerald-500/10" />
                   <span className="absolute text-[10px] text-emerald-300 font-bold bg-black/60 px-2 py-0.5 rounded whitespace-nowrap">
-                    {isArabic ? 'وجه الكاميرا لكود الزبون' : 'Align QR inside box'}
+                    {isArabic ? 'رمز الاستلام (6 أرقام)' : '6-Digit Pickup Code'}
                   </span>
                 </div>
                 <p className="text-[11px] text-stone-300 text-center">
-                  {isArabic ? 'أو استخدم الإدخال السريع أو زر التسليم المباشر بالأسفل ↓' : 'Or use manual code entry / direct handover below ↓'}
+                  {isArabic ? 'أدخل رمز الاستلام المكوّن من 6 أرقام أو اضغط تسليم الطلب أدناه ↓' : 'Enter the 6-digit pickup code or use direct handover below ↓'}
                 </p>
               </div>
 
               {/* Quick Code Search Input */}
               <div className="space-y-1.5 text-xs">
                 <label className="block font-bold text-[#1C1917]">
-                  {isArabic ? 'أدخل رقم التذكرة أو اسم الزبون للتحقق والتسليم:' : 'Enter ticket number or customer name:'}
+                  {isArabic ? 'أدخل رمز الاستلام (6 أرقام) أو اسم الزبون:' : 'Enter 6-digit pickup code or customer name:'}
                 </label>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
                     <input
                       type="text"
-                      placeholder={isArabic ? 'مثال: 8921 أو اسم الزبون...' : 'e.g. 8921 or customer...'}
+                      placeholder={isArabic ? 'مثال: 482910 أو اسم الزبون...' : 'e.g. 482910 or customer...'}
                       value={verifyCodeInput}
                       onChange={(e) => {
                         setVerifyCodeInput(e.target.value);
@@ -4041,7 +3254,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                     ) : (
                       <ShieldCheck className="w-4 h-4" />
                     )}
-                    <span>{isArabic ? 'تحقق وتسليم ✓' : 'Verify & Hand Over'}</span>
+                    <span>{isArabic ? 'تحقق وإكمال ✓' : 'Verify & Complete'}</span>
                   </button>
                 </div>
               </div>
@@ -4077,7 +3290,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                       o.item.title.en.toLowerCase().includes(verifyCodeInput.toLowerCase())
                     )
                     .map((order) => {
-                      const isCollected = order.status === 'collected';
+                      const isCollected = isOrderCompleted(order);
                       const title = isArabic ? order.item.title.ar : order.item.title.en;
 
                       return (
@@ -4087,8 +3300,8 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                         >
                           <div className="space-y-0.5 min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="font-metric font-extrabold text-[#059669] bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 shrink-0">
-                                {order.code}
+                              <span className="font-metric font-extrabold text-[#059669] bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 shrink-0 tracking-wider">
+                                #{order.pickupCode || order.code}
                               </span>
                               <span className="font-bold text-[#1C1917] truncate">
                                 {title}

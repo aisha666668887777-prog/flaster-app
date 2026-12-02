@@ -170,7 +170,7 @@ export interface Order {
   receiptNumber?: string;
   vatAed?: number;
   trn?: string;
-  refundStatus?: 'none' | 'requested' | 'refunded' | 'rejected';
+  refundStatus?: 'none' | 'requested' | 'refunded' | 'rejected' | 'cancelled';
   refundReason?: string;
   refundedAt?: string;
   co2SavedKg: number;
@@ -186,7 +186,7 @@ export interface Order {
   customerPhone?: string;
   deliveryAddress?: string;
   paymentMethod?: 'apple_pay' | 'credit_card' | 'pickup_cash';
-  paymentStatus?: 'paid' | 'pending_cash' | 'pending' | 'sandbox_paid' | 'failed' | 'refunded';
+  paymentStatus?: 'paid' | 'pending_cash' | 'pay_at_pickup' | 'pending' | 'sandbox_paid' | 'failed' | 'refunded';
   paymentTransactionId?: string;
   paymentGateway?: string;
   pickupCode?: string;
@@ -239,6 +239,7 @@ export interface MerchantPartner {
   isOpen?: boolean; // Restaurant open/closed toggle controlled by merchant
   offersDelivery?: boolean; // Optional per-store direct delivery toggle controlled by merchant
   isVerified: boolean;
+  isSpotlight?: boolean; // Public homepage showcase flag (derived from active Max tier; exposes zero billing details)
   totalSalesAed: number;
   totalSalesFils?: number;
   activeListingsCount: number;
@@ -305,11 +306,60 @@ export interface RefundAuditLog {
   timestamp: string;
 }
 
+export interface TransactionLedgerEntry {
+  orderId: string;
+  invoiceNumber: string;
+  customerId?: string;
+  merchantId: string;
+  merchantName?: string;
+  subtotalFils: number;
+  serviceFeeFils: number;
+  deliveryFeeFils: number;
+  pointsDiscountFils: number;
+  vatFils: number;
+  totalCustomerPaidFils: number;
+  commissionRatePercent: number;
+  platformCommissionFils: number;
+  merchantNetEarningsFils: number;
+  merchantOwesPlatformFils: number;
+  platformOwesMerchantFils: number;
+  paymentMethod: string;
+  orderStatus: string;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MonthlyInvoiceStatus = 'pending' | 'invoiced' | 'paid';
+
+export interface MonthlyInvoiceRecord {
+  id: string; // "${month}_${merchantId}"
+  month: string; // "YYYY-MM"
+  merchantId: string;
+  merchantName: string;
+  merchantNameAr?: string;
+  status: MonthlyInvoiceStatus;
+  ordersCount: number;
+  grossSalesFils: number;
+  commissionRatePercent: number;
+  grossCommissionFils: number;
+  pointsDiscountFils: number;
+  netAmountDueFils: number; // Positive = restaurant owes Flaster; Negative = Flaster owes restaurant
+  vatNote?: string;
+  invoicedAt?: string;
+  paidAt?: string;
+  note?: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type UserRole = 'customer' | 'merchant' | 'ops_admin' | 'super_admin' | 'founder_admin';
 
 export interface AppUser {
   uid: string;
   email: string | null;
+  emailVerified?: boolean;
   displayName: string | null;
   phone?: string | null;
   isAnonymous: boolean;

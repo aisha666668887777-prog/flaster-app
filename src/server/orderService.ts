@@ -25,8 +25,9 @@ import {
   getMerchantCommissionPercent,
   getMerchantSubscriptionTier,
   isMerchantStoreOpen,
+  updateTransactionLedgerStatus,
 } from './financeService.ts';
-import { registerPaymentWebhookOrderSync } from './paymentService.ts';
+import { isOnlinePaymentsEnabled, registerPaymentWebhookOrderSync } from './paymentService.ts';
 
 export interface OrderItemRequest {
   itemId: string;
@@ -918,16 +919,13 @@ export function verifyPickupCodeLocally(params: {
     };
   }
 
-  if (
-    cached.workflowStatus !== 'ready' &&
-    cached.status !== 'ready' &&
-    cached.status !== 'ready_for_pickup'
-  ) {
+  const currentState = String(cached.workflowStatus || cached.status || 'placed').toLowerCase();
+  if (currentState === 'completed' || currentState === 'collected' || currentState === 'cancelled') {
     return {
       success: false,
       statusCode: 400,
       orderId,
-      error: `INVALID_STATE: الطلب غير جاهز للاستلام بعد (الحالة الحالية: ${cached.workflowStatus || cached.status})`,
+      error: `INVALID_STATE: لا يمكن التحقق من هذا الطلب لأن حالته الحالية (${currentState})`,
     };
   }
 
@@ -1008,12 +1006,13 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     idempotencyKey,
     pointsToRedeem = 0,
   } = params;
-  const effectiveFulfillmentType: FulfillmentType =
-    fulfillmentType === 'delivery' ? 'delivery' : 'pickup';
-  const deliveryAddress =
-    effectiveFulfillmentType === 'delivery'
-      ? String(rawDeliveryAddress || '').trim().slice(0, 300)
-      : '';
+  // Delivery is disabled: all orders are collected directly at the restaurant
+  const effectiveFulfillmentType: FulfillmentType = 'pickup';
+  const deliveryAddress = '';
+  const effectivePaymentMethod: 'apple_pay' | 'credit_card' | 'pickup_cash' =
+    isOnlinePaymentsEnabled() && (paymentMethod === 'apple_pay' || paymentMethod === 'credit_card')
+      ? paymentMethod
+      : 'pickup_cash';
 
   if (!customerId) throw new Error('customerId is mandatory');
   if (!merchantId) throw new Error('merchantId is mandatory');
@@ -1235,21 +1234,25 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
 
   const totalFils = Math.max(0, subtotalFils + serviceFeeFils - pointsDiscountFils);
   const vatFils = calculateIncludedVatFils(totalFils);
-  const orderCode = `RAK-${rawPickupCode.slice(0, 4)}`;
+  // Consistent 6-digit pickup code across server, customer receipt, and restaurant dashboard
+  const orderCode = rawPickupCode;
   const resolvedPaymentStatus =
-    paymentStatus || (paymentMethod === 'pickup_cash' ? 'pending_cash' : 'paid');
+    effectivePaymentMethod === 'pickup_cash' ? 'pending_cash' : paymentStatus || 'paid';
 
-  // Record in finance ledger with fixed 1.50 AED service fee
+  // Record in Firestore-backed transaction_ledger (0.00 AED customer service fee)
   calculateOrderFinancials({
     orderId,
+    customerId,
     merchantId,
+    merchantName: primaryItem?.merchant?.nameAr || primaryItem?.merchant?.name || merchantId,
     subtotalFils,
     serviceFeeFils,
     deliveryFeeFils: 0,
     pointsDiscountFils,
     commissionRatePercent: commissionPercent,
-    paymentMethod,
+    paymentMethod: effectivePaymentMethod,
     invoiceNumber,
+    orderStatus: 'placed',
   });
 
   const storedOrder: StoredServerOrder = {
@@ -1277,10 +1280,10 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     merchantEarningsFils,
     ...(subscriptionTierAtOrder ? { subscriptionTierAtOrder } : {}),
     fulfillmentType: effectiveFulfillmentType,
-    paymentMethod,
+    paymentMethod: effectivePaymentMethod,
     paymentStatus: resolvedPaymentStatus,
-    paymentTransactionId,
-    paymentGateway,
+    paymentTransactionId: isOnlinePaymentsEnabled() ? paymentTransactionId : undefined,
+    paymentGateway: effectivePaymentMethod === 'pickup_cash' ? 'Pay at Restaurant' : paymentGateway,
     status: 'placed',
     workflowStatus: 'placed',
     quantity: totalQuantity,

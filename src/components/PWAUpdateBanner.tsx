@@ -40,7 +40,7 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({ lang }) => {
       dir={isAr ? 'rtl' : 'ltr'}
       className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:end-4 z-[9999] max-w-md mx-auto sm:mx-0"
     >
-      <div className="bg-[#1C1917] text-white rounded-2xl shadow-2xl border border-[#F4C430]/30 px-4 py-3.5 flex items-center justify-between gap-3">
+      <div className="bg-[#1C1917] text-white rounded-2xl shadow-2xl border border-[#F4C430]/40 px-4 py-3.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-9 h-9 rounded-xl bg-[#9E1B28] flex items-center justify-center shrink-0">
             <RefreshCw
@@ -49,12 +49,14 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({ lang }) => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight">
-              {isAr ? 'يتوفر تحديث جديد لتطبيق فلاستر' : 'New Flaster update available'}
-            </p>
-            <p className="text-xs text-stone-300 mt-0.5 leading-snug">
               {isAr
-                ? 'اضغط تحديث للحصول على أحدث التحسينات فوراً.'
-                : 'Tap Update to load the latest version now.'}
+                ? 'يوجد تحديث جديد، اضغط للتحديث'
+                : 'A new version is available, tap to update'}
+            </p>
+            <p className="text-[11px] text-stone-300 mt-0.5 leading-snug">
+              {isAr
+                ? 'A new version is available, tap to update'
+                : 'يوجد تحديث جديد، اضغط للتحديث'}
             </p>
           </div>
         </div>
@@ -71,8 +73,8 @@ export const PWAUpdateBanner: React.FC<PWAUpdateBannerProps> = ({ lang }) => {
                 ? 'جارٍ التحديث...'
                 : 'Updating...'
               : isAr
-              ? 'تحديث الآن'
-              : 'Update Now'}
+              ? 'تحديث'
+              : 'Update'}
           </button>
           <button
             type="button"

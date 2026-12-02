@@ -1,10 +1,7 @@
 import express from 'express';
-import crypto from 'crypto';
 import {
   verifyAuthToken,
   assignSuperAdminClaim,
-  issuePortalSessionToken,
-  timingSafeStringEqual,
   requireAdminAuth,
   createMerchantAccount,
   resetMerchantSecret,
@@ -24,106 +21,9 @@ import { getWebPushConfigStatus } from './pushNotificationService.ts';
 
 const router = express.Router();
 
-// Server-side brute-force rate-limit & lockout tracker (Admin PIN)
-const MAX_PIN_ATTEMPTS = 5;
-const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
-const pinAttemptsByIp = new Map<string, { failedCount: number; lockedUntil: number }>();
-
-function getClientIp(req: express.Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip || '127.0.0.1';
-}
-
 export function resetAuthRateLimitsForTest(): void {
-  pinAttemptsByIp.clear();
+  // No-op: PORTAL_ACCESS_PIN emergency login has been removed completely.
 }
-
-/**
- * Verify Admin Portal PIN strictly server-side with lockout.
- * Unified Merchant PIN has been REMOVED: merchants must authenticate via /api/auth/merchant-login
- * with their dedicated per-restaurant username and 8-digit secret code.
- */
-router.post('/verify-portal-pin', (req, res) => {
-  const { pin, portalType } = req.body || {};
-
-  if (portalType === 'merchant') {
-    return res.status(403).json({
-      success: false,
-      error:
-        'تم إلغاء الرمز الموحد للمطاعم. يرجى تسجيل الدخول باستخدام اسم المستخدم والرمز السري الخاص بمطعمك.',
-    });
-  }
-
-  const ip = getClientIp(req);
-  const now = Date.now();
-  const attemptRecord = pinAttemptsByIp.get(ip);
-
-  if (attemptRecord && attemptRecord.lockedUntil > now) {
-    const retryAfterSeconds = Math.ceil((attemptRecord.lockedUntil - now) / 1000);
-    return res.status(429).json({
-      success: false,
-      locked: true,
-      retryAfterSeconds,
-      error: `تم تجاوز عدد محاولات الدخول. يرجى الانتظار ${Math.ceil(retryAfterSeconds / 60)} دقيقة.`,
-    });
-  }
-
-  const expectedPin = (process.env.PORTAL_ACCESS_PIN || '').trim();
-  if (!expectedPin) {
-    return res.status(503).json({
-      success: false,
-      notConfigured: true,
-      error:
-        'رمز دخول الأدمن الاحتياطي غير مضبوط في متغيرات البيئة (PORTAL_ACCESS_PIN). يرجى تسجيل الدخول عبر حساب Google للمشرف.',
-    });
-  }
-
-  const provided = typeof pin === 'string' ? pin.trim() : '';
-
-  if (!provided || provided.length > 64) {
-    return res.status(400).json({ success: false, error: 'PIN is required' });
-  }
-
-  const valid = timingSafeStringEqual(provided, expectedPin);
-
-  if (!valid) {
-    const prevCount =
-      attemptRecord && attemptRecord.lockedUntil <= now && attemptRecord.failedCount >= MAX_PIN_ATTEMPTS
-        ? 0
-        : attemptRecord?.failedCount || 0;
-    const nextCount = prevCount + 1;
-    const lockedUntil = nextCount >= MAX_PIN_ATTEMPTS ? now + PIN_LOCKOUT_MS : 0;
-    pinAttemptsByIp.set(ip, { failedCount: nextCount, lockedUntil });
-
-    if (lockedUntil > 0) {
-      return res.status(429).json({
-        success: false,
-        locked: true,
-        retryAfterSeconds: Math.ceil(PIN_LOCKOUT_MS / 1000),
-        error: 'تم قفل محاولات الدخول مؤقتاً لمدة 15 دقيقة بسبب تكرار المحاولات الخاطئة.',
-      });
-    }
-
-    return res.status(401).json({
-      success: false,
-      attemptsRemaining: MAX_PIN_ATTEMPTS - nextCount,
-      error: 'Invalid admin portal access PIN',
-    });
-  }
-
-  // Successful Admin PIN login resets brute-force counter and issues signed admin token
-  pinAttemptsByIp.delete(ip);
-  const portalToken = issuePortalSessionToken('admin');
-
-  return res.status(200).json({
-    success: true,
-    portalToken,
-    scope: 'admin',
-  });
-});
 
 /**
  * Per-Restaurant Login Endpoint (Username + 8-digit Secret Code)

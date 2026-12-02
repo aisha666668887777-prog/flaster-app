@@ -4,9 +4,15 @@ import { recordOpsLog } from './opsService.ts';
 const RESEND_API_ENDPOINT = 'https://api.resend.com/emails';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-// Throttle admin alerts to avoid flooding the founder's inbox (max 1 alert per 5 min per key)
-const lastAlertSentAt = new Map<string, number>();
-const ALERT_COOLDOWN_MS = 5 * 60 * 1000;
+// Throttle & group admin alerts to prevent inbox flooding:
+// At most 1 email per error type every 30 minutes, with duplicate occurrence counts summarized.
+interface AlertThrottleBucket {
+  lastSentAt: number;
+  suppressedCount: number;
+  firstSuppressedAt?: number;
+}
+const alertThrottleBuckets = new Map<string, AlertThrottleBucket>();
+const ALERT_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes
 
 function escapeHtml(value: string): string {
   return String(value || '')
@@ -276,10 +282,7 @@ export async function sendOrderConfirmationEmail(params: {
     const safeMerchant = escapeHtml(params.merchantName || 'مطعم شريك');
     const safePickupCode = escapeHtml(params.pickupCode);
     const safeTotal = escapeHtml(params.totalAed.toFixed(2));
-    const safePayment =
-      params.paymentMethod === 'pickup_cash'
-        ? 'الدفع نقداً عند الاستلام (Cash on Pickup)'
-        : 'مدفوع إلكترونياً (Paid Online)';
+    const safePayment = 'الدفع عند المطعم عند الاستلام (Pay at Restaurant)';
 
     const html = `
     <div dir="rtl" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; max-width: 540px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
@@ -314,28 +317,101 @@ export async function sendOrderConfirmationEmail(params: {
   }
 }
 
-export async function sendAdminAlertEmail(alertKey: string, subject: string, details: string): Promise<void> {
+export interface AdminAlertMetadata {
+  method?: string;
+  route?: string;
+  statusCode?: number;
+  timestamp?: string;
+}
+
+export async function sendAdminAlertEmail(
+  alertKey: string,
+  subject: string,
+  details: string,
+  meta?: AdminAlertMetadata
+): Promise<void> {
   try {
     const adminEmail = (process.env.ADMIN_ALERT_EMAIL || '').trim();
     if (!adminEmail || !EMAIL_REGEX.test(adminEmail)) return;
 
     const now = Date.now();
-    const prev = lastAlertSentAt.get(alertKey) || 0;
-    if (now - prev < ALERT_COOLDOWN_MS) return;
-    lastAlertSentAt.set(alertKey, now);
+    const bucket = alertThrottleBuckets.get(alertKey);
+
+    if (bucket && now - bucket.lastSentAt < ALERT_COOLDOWN_MS) {
+      bucket.suppressedCount += 1;
+      if (!bucket.firstSuppressedAt) {
+        bucket.firstSuppressedAt = now;
+      }
+      alertThrottleBuckets.set(alertKey, bucket);
+      return;
+    }
+
+    const totalCount = 1 + (bucket?.suppressedCount || 0);
+    const previousWindowStart = bucket?.firstSuppressedAt
+      ? new Date(bucket.firstSuppressedAt).toISOString()
+      : null;
+
+    alertThrottleBuckets.set(alertKey, {
+      lastSentAt: now,
+      suppressedCount: 0,
+      firstSuppressedAt: undefined,
+    });
+
+    const timestampIso = meta?.timestamp || new Date(now).toISOString();
+    const uaeTime = new Date(now).toLocaleString('en-GB', {
+      timeZone: 'Asia/Dubai',
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+
+    const routeDisplay = meta?.route
+      ? `${meta.method ? `${meta.method} ` : ''}${meta.route}`
+      : alertKey;
+    const statusDisplay = typeof meta?.statusCode === 'number' ? String(meta.statusCode) : '500';
+    const countSummary =
+      totalCount > 1 && previousWindowStart
+        ? `${totalCount} occurrences (including ${totalCount - 1} grouped since ${previousWindowStart})`
+        : '1 occurrence';
 
     const safeSubject = escapeHtml(subject);
     const safeDetails = escapeHtml(details);
+    const safeRoute = escapeHtml(routeDisplay);
+    const safeStatus = escapeHtml(statusDisplay);
+    const safeTime = escapeHtml(`${uaeTime} UAE (${timestampIso})`);
+    const safeCount = escapeHtml(countSummary);
 
     await sendEmail({
       to: adminEmail,
-      subject: `[Flaster Alert] ${subject}`,
+      subject: `[Flaster Alert] HTTP ${statusDisplay} — ${routeDisplay}${totalCount > 1 ? ` (×${totalCount})` : ''}`,
       html: `
-      <div dir="rtl" style="font-family: Arial, sans-serif; padding: 20px; border: 1px solid #fecaca; border-radius: 12px; background: #fff5f5; color: #0f172a;">
-        <h2 style="margin-top: 0; color: #b91c1c;">تنبيه من منصة فلاستر</h2>
-        <p style="font-weight: 700;">${safeSubject}</p>
-        <p style="font-size: 13px; color: #334155;">${safeDetails}</p>
-        <p style="font-size: 11px; color: #64748b;">${new Date().toISOString()}</p>
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; padding: 20px; border: 1px solid #fecaca; border-radius: 12px; background: #fff5f5; color: #0f172a;">
+        <h2 style="margin-top: 0; color: #b91c1c; font-size: 18px;">Flaster Server Error Alert</h2>
+        <p style="font-weight: 700; margin-bottom: 12px;">${safeSubject}</p>
+        <table style="width: 100%; border-collapse: collapse; background: #ffffff; border: 1px solid #fee2e2; border-radius: 8px; font-size: 13px; margin-bottom: 14px;">
+          <tr>
+            <td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9; width: 130px;"><strong>Route</strong></td>
+            <td style="padding: 8px 12px; font-family: monospace; color: #0f172a; border-bottom: 1px solid #f1f5f9;">${safeRoute}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;"><strong>Status Code</strong></td>
+            <td style="padding: 8px 12px; font-weight: 700; color: #b91c1c; border-bottom: 1px solid #f1f5f9;">HTTP ${safeStatus}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; color: #64748b; border-bottom: 1px solid #f1f5f9;"><strong>Time</strong></td>
+            <td style="padding: 8px 12px; color: #0f172a; border-bottom: 1px solid #f1f5f9;">${safeTime}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 12px; color: #64748b;"><strong>Count</strong></td>
+            <td style="padding: 8px 12px; font-weight: 700; color: #0f172a;">${safeCount}</td>
+          </tr>
+        </table>
+        <p style="font-size: 13px; color: #334155; margin: 0 0 10px;">${safeDetails}</p>
+        <p style="font-size: 11px; color: #64748b; margin: 0;">Duplicate alerts for this route are grouped and limited to at most 1 email every 30 minutes.</p>
       </div>
     `,
     });

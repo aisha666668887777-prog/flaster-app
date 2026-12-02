@@ -153,8 +153,8 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                     </h5>
                     <p className="text-[#64748B] text-[11px] leading-relaxed">
                       {isArabic 
-                        ? 'عندما يحضر الزبون للكاونتر يبرز لك فاتورة الشراء ورقم الاستلام (4 أرقام)، تستلم منه الدفع مباشرة وتسلمه طلبه في ثوانٍ!' 
-                        : 'Customer shows their purchase invoice with the 4-digit pickup code; collect payment directly and hand over the order!'}
+                        ? 'عندما يحضر الزبون للكاونتر يبرز لك فاتورة الشراء ورمز الاستلام (6 أرقام)، تستلم منه الدفع مباشرة وتؤكد إكمال الطلب في ثوانٍ!' 
+                        : 'Customer shows their purchase invoice with the 6-digit pickup code; collect payment directly and mark the order completed in seconds!'}
                     </p>
                   </div>
 
@@ -242,8 +242,8 @@ export const HowItWorksModal: React.FC<HowItWorksModalProps> = ({
                       </h5>
                       <p className="text-[#64748B] text-[11px] mt-0.5">
                         {isArabic 
-                          ? 'تظهر لك فاتورة شراء رسمية تحتوي على تفاصيل الطلب، السعر، وقت الطلب، رقم المطعم، ورقم استلام من 4 أرقام.' 
-                          : 'Receive an official purchase invoice with order details, price, time, store phone, and a 4-digit pickup code.'}
+                          ? 'تظهر لك فاتورة شراء رسمية تحتوي على تفاصيل الطلب، السعر، وقت الطلب، رقم المطعم، ورمز استلام مكوّن من 6 أرقام.' 
+                          : 'Receive an official purchase invoice with order details, price, time, store phone, and a 6-digit pickup code.'}
                       </p>
                     </div>
                   </div>

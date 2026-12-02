@@ -9,7 +9,6 @@ import {
   Coins,
   Shield,
   Headphones,
-  Navigation,
   FileText,
   LogOut,
   Menu,
@@ -30,8 +29,8 @@ import {
 
 import { Language, DynamicRegion, CustomerProfile } from '../types';
 import { translations, LANGUAGE_OPTIONS } from '../translations';
-import { ADMIN_EMAIL_ALLOWLIST } from '../config/platformConfig';
 import { useAuth } from '../context/AuthContext';
+import { isVerifiedFirebaseAdminUser } from '../firebase/auth';
 import { PWAInstallButton, OfflineIndicator } from './PWAInstallButton';
 import flasterLogoImg from '../assets/images/flaster_new_icon_1795639863426.jpg';
 
@@ -93,11 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenWebsiteQR,
 }) => {
   const { currentUser } = useAuth();
-  const activeUserEmail = (customerProfile?.email || currentUser?.email || '').toLowerCase();
-  const isFounderAdmin = Boolean(
-    currentUser?.isAdmin ||
-    (activeUserEmail && ADMIN_EMAIL_ALLOWLIST.includes(activeUserEmail))
-  );
+  const isFounderAdmin = isVerifiedFirebaseAdminUser(currentUser);
   const t = translations[lang];
   const isRtl = lang === 'ar' || lang === 'ur';
   const isArabic = lang === 'ar';
@@ -300,20 +295,6 @@ export const Header: React.FC<HeaderProps> = ({
                       </div>
 
                       <div className="py-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setUserDropdownOpen(false);
-                            if (onOpenAddresses) onOpenAddresses();
-                          }}
-                          className="w-full text-start px-4 py-2 text-xs flex items-center gap-2 hover:bg-[#FAF8F5] text-[#0F172A]"
-                        >
-                          <Navigation className="w-3.5 h-3.5 text-[#DC2626]" />
-                          <span>
-                            {isArabic ? 'إدارة العناوين المحفوظة' : 'Saved Addresses'}
-                          </span>
-                        </button>
-
                         <button
                           type="button"
                           onClick={() => {

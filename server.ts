@@ -1,6 +1,7 @@
 import { createServer } from './src/server/app.ts';
 import { registerZiinaWebhook } from './src/server/paymentService.ts';
 import { recordOpsLog } from './src/server/opsService.ts';
+import { warnIfPortalSessionSecretMissing } from './src/server/adminAuth.ts';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -72,6 +73,7 @@ async function start() {
             fileName === 'service-worker.js' ||
             fileName === 'manifest.json' ||
             fileName === 'manifest.webmanifest' ||
+            fileName === 'version.json' ||
             fileName.startsWith('workbox-');
 
           if (isNoCacheFile) {
@@ -135,7 +137,19 @@ async function start() {
 
   const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`🚀 Flaster Server running on http://0.0.0.0:${port} (mode=${isProd ? 'production' : 'dev'})`);
-    if ((process.env.ZIINA_API_TOKEN || '').trim() && (process.env.ZIINA_WEBHOOK_SECRET || '').trim()) {
+    const secretWarning = warnIfPortalSessionSecretMissing();
+    if (isProd && secretWarning) {
+      recordOpsLog({
+        level: 'error',
+        category: 'auth',
+        message: secretWarning.slice(0, 220),
+      });
+    }
+    if (
+      process.env.ONLINE_PAYMENTS_ENABLED === 'true' &&
+      (process.env.ZIINA_API_TOKEN || '').trim() &&
+      (process.env.ZIINA_WEBHOOK_SECRET || '').trim()
+    ) {
       registerZiinaWebhook()
         .then((res) => {
           if (res.success) {

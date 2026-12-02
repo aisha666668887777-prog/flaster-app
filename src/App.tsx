@@ -9,11 +9,11 @@ import {
   MerchantListing,
   DynamicRegion,
   DynamicCategory,
-  UserAddress,
   CustomerProfile,
   MerchantPartner,
   MerchantAccountPublicInfo,
-  OrderWorkflowStatus
+  OrderWorkflowStatus,
+  MonthlyInvoiceRecord
 } from './types';
 import { translations } from './translations';
 import { 
@@ -27,8 +27,12 @@ import {
   subscribeToMerchantPartners,
   subscribeToPlatformSettings, 
   subscribeToCustomerWalletFull,
+  subscribeToMonthlyInvoices,
   saveCustomerWalletToFirestore,
   saveLoyaltyTransactionToFirestore,
+  saveTransactionLedgerToFirestore,
+  updateTransactionLedgerStatusInFirestore,
+  saveMonthlyInvoiceToFirestore,
   isSurplusItemExpired,
   saveOrderToFirestore,
   saveSurplusItemToFirestore,
@@ -48,7 +52,6 @@ import {
   CUSTOMER_SERVICE_FEE_FILS,
   DEFAULT_PLATFORM_SETTINGS, 
   PlatformSettings, 
-  ADMIN_EMAIL_ALLOWLIST,
   aedToFils, 
   filsToAed, 
   getCustomerItemPriceAed,
@@ -56,6 +59,8 @@ import {
   formatSequentialInvoiceNumber 
 } from './config/platformConfig';
 import { useAuth } from './context/AuthContext';
+import { clearLocalUserSessionStorage, isVerifiedFirebaseAdminUser } from './firebase/auth';
+import { APP_VERSION } from './pwa/appVersion';
 import { Header } from './components/Header';
 import { EcoTicker } from './components/EcoTicker';
 import { CategoryFilter, PriceSortOption } from './components/CategoryFilter';
@@ -73,7 +78,6 @@ import { PaymentModal } from './components/PaymentModal';
 import { GlobalDomTranslator } from './components/GlobalDomTranslator';
 import { LoyaltyWalletModal } from './components/LoyaltyWalletModal';
 import { CustomerAuthModal, MagicLinkVerifiedPayload } from './components/CustomerAuthModal';
-import { AddressManagerModal } from './components/AddressManagerModal';
 import { DigitalReceiptModal } from './components/DigitalReceiptModal';
 import { FAQModal } from './components/FAQModal';
 import { CustomerSupportModal } from './components/CustomerSupportModal';
@@ -147,9 +151,8 @@ export default function App() {
   const [regions, setRegions] = useState<DynamicRegion[]>([]);
   const [categories, setCategories] = useState<DynamicCategory[]>([]);
 
-  // Customer Profile & Saved Addresses (Starts clean with zero demo data)
+  // Customer Profile (Starts clean with zero demo data)
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(null);
-  const [savedAddresses, setSavedAddresses] = useState<UserAddress[]>([]);
 
   // Core Data State (Clean production slate synced live with Firestore)
   const [items, setItems] = useState<SurplusItem[]>(INITIAL_SURPLUS_ITEMS);
@@ -161,6 +164,7 @@ export default function App() {
   const [invoiceCounter, setInvoiceCounter] = useState<number>(1001);
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(DEFAULT_PLATFORM_SETTINGS);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [monthlyInvoices, setMonthlyInvoices] = useState<MonthlyInvoiceRecord[]>([]);
 
   // Modal / Drawer visibility
   const [selectedItem, setSelectedItem] = useState<SurplusItem | null>(null);
@@ -181,7 +185,6 @@ export default function App() {
   const [isCustomerAuthOpen, setIsCustomerAuthOpen] = useState(false);
   const [authRequiredForCheckout, setAuthRequiredForCheckout] = useState(false);
   const [pendingCheckoutAfterAuth, setPendingCheckoutAfterAuth] = useState<{ item: SurplusItem; quantity: number }[] | null>(null);
-  const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [isFaqModalOpen, setIsFaqModalOpen] = useState(false);
   const [isSupportModalOpen, setIsSupportModalOpen] = useState(false);
   const [isLegalModalOpen, setIsLegalModalOpen] = useState(false);
@@ -193,7 +196,7 @@ export default function App() {
   const [isMerchantAuthenticated, setIsMerchantAuthenticated] = useState(false);
   const [authenticatedMerchant, setAuthenticatedMerchant] = useState<MerchantAccountPublicInfo | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
-  const [merchantInitialTab, setMerchantInitialTab] = useState<'inventory' | 'live_orders' | 'subscriptions' | 'settlements'>('inventory');
+  const [merchantInitialTab, setMerchantInitialTab] = useState<'inventory' | 'live_orders' | 'settlements'>('inventory');
 
   // Dynamic Platform Commission Rate
   const [platformCommissionRate, setPlatformCommissionRate] = useState<number>(15);
@@ -242,19 +245,6 @@ export default function App() {
     );
   };
 
-  const handleToggleMerchantDelivery = (merchantId: string, offersDelivery: boolean) => {
-    setMerchantPartners((prev) =>
-      prev.map((m) => (m.id === merchantId ? { ...m, offersDelivery } : m))
-    );
-    setItems((prev) =>
-      prev.map((it) =>
-        it.merchant.id === merchantId
-          ? { ...it, merchant: { ...it.merchant, offersDelivery } }
-          : it
-      )
-    );
-  };
-
   const [magicLinkVerifiedResult, setMagicLinkVerifiedResult] =
     useState<MagicLinkVerifiedPayload | null>(null);
 
@@ -284,19 +274,6 @@ export default function App() {
           : m
       )
     );
-  };
-
-  const doesItemStoreOfferDelivery = (item: SurplusItem): boolean => {
-    const matched = merchantPartners.find(
-      (m) =>
-        (item.merchant.id && m.id === item.merchant.id) ||
-        m.name === item.merchant.name ||
-        m.nameAr === item.merchant.nameAr
-    );
-    if (matched && typeof matched.offersDelivery === 'boolean') {
-      return matched.offersDelivery;
-    }
-    return Boolean(item.merchant.offersDelivery);
   };
 
   const isItemStoreClosed = (item: SurplusItem): boolean => {
@@ -345,34 +322,59 @@ export default function App() {
     );
   };
 
-  const activeFounderEmail = (customerProfile?.email || currentUser?.email || '').toLowerCase();
-  const isMasterFounder = Boolean(
-    currentUser?.isAdmin ||
-    (activeFounderEmail && ADMIN_EMAIL_ALLOWLIST.includes(activeFounderEmail))
-  );
+  // Strict Admin check: ONLY trusts verified Firebase Auth currentUser (NEVER localStorage customerProfile)
+  const isMasterFounder = isVerifiedFirebaseAdminUser(currentUser);
 
-  // Sync authenticated Firebase user into customerProfile on session restore or Google Sign-In
+  const lastSyncedAuthUidRef = React.useRef<string | null>(null);
+
+  // Sync authenticated Firebase user into customerProfile and wipe stale data whenever account switches
   useEffect(() => {
-    if (currentUser && !currentUser.isAnonymous && !customerProfile) {
-      setCustomerProfile({
-        id: currentUser.uid,
-        name:
-          currentUser.displayName ||
-          currentUser.email?.split('@')[0] ||
-          (lang === 'ar' ? 'حساب فلاستر' : 'Flaster Account'),
-        phone: currentUser.phone || '',
-        phoneVerified: false,
-        email: currentUser.email || '',
-        emailVerified: Boolean(currentUser.email),
-        verificationMethod: currentUser.email ? 'google' : undefined,
-        savedAddresses,
-        loyaltyPoints,
-        welcomeBonusClaimed: false,
-        completedOrdersCount: 0,
-        joinedAt: new Date().toISOString(),
+    const nextUid = currentUser && !currentUser.isAnonymous ? currentUser.uid : null;
+    const prevUid = lastSyncedAuthUidRef.current;
+
+    if (prevUid && nextUid !== prevUid) {
+      // Account signed out or switched from Account A -> Account B: clear all Account A state
+      setCustomerProfile(null);
+      setOrders([]);
+      setCartItems([]);
+      setCheckoutItems([]);
+      setPendingCheckoutAfterAuth(null);
+      setFavorites([]);
+      setLoyaltyPoints(0);
+      setCustomerWalletSnapshot(null);
+      setFirstOrderBonusClaimed(false);
+      setReceiptOrder(null);
+      setMagicLinkVerifiedResult(null);
+      setAuthRequiredForCheckout(false);
+    }
+
+    lastSyncedAuthUidRef.current = nextUid;
+
+    if (currentUser && !currentUser.isAnonymous) {
+      setCustomerProfile((prev) => {
+        if (prev && prev.id === currentUser.uid) {
+          return prev;
+        }
+        return {
+          id: currentUser.uid,
+          name:
+            currentUser.displayName ||
+            currentUser.email?.split('@')[0] ||
+            (lang === 'ar' ? 'حساب فلاستر' : 'Flaster Account'),
+          phone: currentUser.phone || '',
+          phoneVerified: false,
+          email: currentUser.email || '',
+          emailVerified: Boolean(currentUser.emailVerified),
+          verificationMethod: currentUser.email ? 'google' : undefined,
+          savedAddresses: [],
+          loyaltyPoints: 0,
+          welcomeBonusClaimed: false,
+          completedOrdersCount: 0,
+          joinedAt: new Date().toISOString(),
+        };
       });
     }
-  }, [currentUser, customerProfile, lang, loyaltyPoints, savedAddresses]);
+  }, [currentUser, lang]);
 
   // Intercept one-click Email Magic Link verification (?verifyEmailToken=...&email=...)
   useEffect(() => {
@@ -595,6 +597,66 @@ export default function App() {
     };
   }, []);
 
+  // Admin-only live subscription to Monthly Commission Invoices in Firestore + server API merge
+  useEffect(() => {
+    if (!isMasterFounder && viewMode !== 'admin') {
+      setMonthlyInvoices([]);
+      return;
+    }
+    let active = true;
+    const unsubscribeInvoices = subscribeToMonthlyInvoices((liveInvoices) => {
+      if (!active) return;
+      setMonthlyInvoices((prev) => {
+        const map = new Map<string, MonthlyInvoiceRecord>();
+        prev.forEach((inv) => map.set(inv.id, inv));
+        liveInvoices.forEach((inv) => map.set(inv.id, inv));
+        return Array.from(map.values());
+      });
+    });
+
+    void (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/finance/monthly-invoices', { headers });
+        const data = await res.json();
+        if (active && res.ok && data.success && Array.isArray(data.invoices)) {
+          setMonthlyInvoices((prev) => {
+            const map = new Map<string, MonthlyInvoiceRecord>();
+            prev.forEach((inv) => map.set(inv.id, inv));
+            (data.invoices as MonthlyInvoiceRecord[]).forEach((inv) => map.set(inv.id, inv));
+            return Array.from(map.values());
+          });
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    })();
+
+    return () => {
+      active = false;
+      unsubscribeInvoices();
+    };
+  }, [isMasterFounder, viewMode]);
+
+  const handleSaveMonthlyInvoice = async (record: MonthlyInvoiceRecord): Promise<boolean> => {
+    setMonthlyInvoices((prev) => {
+      const next = prev.filter((i) => i.id !== record.id);
+      return [record, ...next];
+    });
+    const firestoreSaved = await saveMonthlyInvoiceToFirestore(record);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/finance/monthly-invoices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(record),
+      });
+      return res.ok || firestoreSaved;
+    } catch {
+      return firestoreSaved;
+    }
+  };
+
   // Fetch dynamic regions and categories from database API
   useEffect(() => {
     let active = true;
@@ -629,28 +691,24 @@ export default function App() {
   useEffect(() => {
     let isMounted = true;
     const customerKey = customerProfile?.id || currentUser?.uid;
+
+    // Signed-out consumer view must never retain or display a previous account's orders
+    if (viewMode === 'consumer' && !customerKey) {
+      setOrders([]);
+      return;
+    }
+
     const syncOrders = async () => {
       const serverOrders = await fetchOrdersFromBackend(customerKey);
       if (!isMounted) return;
 
-      // When in Merchant view, strictly replace orders with the server's token-filtered orders for this restaurant
-      if (viewMode === 'merchant' && isMerchantAuthenticated) {
-        setOrders(
-          [...serverOrders].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        );
-        return;
-      }
+      const sorted = [...serverOrders].sort(
+        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+      );
 
-      if (serverOrders.length === 0) return;
-
-      setOrders((prev) => {
-        const mergedMap = new Map<string, Order>();
-        prev.forEach((o) => mergedMap.set(o.id, o));
-        serverOrders.forEach((so) => mergedMap.set(so.id, so));
-        return Array.from(mergedMap.values()).sort(
-          (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
-        );
-      });
+      // Always replace strictly with the active account/store's authoritative server orders
+      // so signing out or switching from Account A -> Account B never leaks Account A's orders
+      setOrders(sorted);
     };
 
     void syncOrders();
@@ -998,7 +1056,7 @@ export default function App() {
     const customerUid = currentUser?.uid || customerProfile?.id || 'customer-rak-demo';
     const primaryMerchantId = itemsForOrder[0]?.item.merchant.id || 'merchant-waldorf';
 
-    // Submit authoritative order to backend endpoint (/api/orders/create)
+    // Submit authoritative order to backend endpoint (/api/orders/create) — Pickup & Pay at Restaurant only
     const serverRes = await submitOrderToBackend({
       customerId: customerUid,
       customerName: details.customerName,
@@ -1010,12 +1068,11 @@ export default function App() {
         itemId: ci.item.id,
         quantity: ci.quantity,
       })),
-      fulfillmentType: details.fulfillmentType || 'pickup',
-      deliveryAddress: details.fulfillmentType === 'delivery' ? details.deliveryAddress : undefined,
-      paymentMethod: details.paymentMethod,
-      paymentStatus: details.paymentStatus,
-      paymentTransactionId: details.paymentTransactionId,
-      paymentGateway: details.paymentGateway,
+      fulfillmentType: 'pickup',
+      deliveryAddress: undefined,
+      paymentMethod: 'pickup_cash',
+      paymentStatus: 'pay_at_pickup',
+      paymentGateway: 'Pay at Restaurant',
       pointsToRedeem: details.pointsRedeemed || 0,
     });
 
@@ -1057,28 +1114,44 @@ export default function App() {
     const backendOrderId = serverRes.success && serverRes.orderId
       ? serverRes.orderId
       : `ord-${Date.now()}-${itemsForOrder[0]?.item.id || 'box'}`;
+    const rawServerCode =
+      (serverRes.success && (serverRes.pickupCode || serverRes.code)) || fallback6Digit;
+    const digitsOnly = String(rawServerCode).replace(/\D/g, '');
     const backendPickupCode =
-      (serverRes.success && (serverRes.pickupCode || serverRes.code?.replace(/^RAK-/, ''))) ||
-      fallback6Digit;
+      digitsOnly.length === 6 ? digitsOnly : fallback6Digit;
 
     const nextInvSeq = invoiceCounter;
     setInvoiceCounter((prev) => prev + itemsForOrder.length);
 
     const enrichOrderMerchantPhone = (ord: Order): Order => {
-      if (ord.item?.merchant?.phone) return ord;
+      const normalizedPickupCode =
+        String(ord.pickupCode || ord.code || backendPickupCode).replace(/\D/g, '').length === 6
+          ? String(ord.pickupCode || ord.code || backendPickupCode).replace(/\D/g, '')
+          : backendPickupCode;
+      const baseOrd: Order = {
+        ...ord,
+        code: normalizedPickupCode,
+        pickupCode: normalizedPickupCode,
+        fulfillmentType: 'pickup',
+        deliveryAddress: undefined,
+        paymentMethod: 'pickup_cash',
+        paymentStatus: 'pay_at_pickup',
+        paymentGateway: 'Pay at Restaurant',
+      };
+      if (baseOrd.item?.merchant?.phone) return baseOrd;
       const matchedPartner = merchantPartners.find(
         (m) =>
-          (ord.item?.merchant?.id && m.id === ord.item.merchant.id) ||
-          m.name === ord.item?.merchant?.name ||
-          m.nameAr === ord.item?.merchant?.nameAr
+          (baseOrd.item?.merchant?.id && m.id === baseOrd.item.merchant.id) ||
+          m.name === baseOrd.item?.merchant?.name ||
+          m.nameAr === baseOrd.item?.merchant?.nameAr
       );
-      if (!matchedPartner?.phone) return ord;
+      if (!matchedPartner?.phone) return baseOrd;
       return {
-        ...ord,
+        ...baseOrd,
         item: {
-          ...ord.item,
+          ...baseOrd.item,
           merchant: {
-            ...ord.item.merchant,
+            ...baseOrd.item.merchant,
             phone: matchedPartner.phone,
           },
         },
@@ -1125,11 +1198,9 @@ export default function App() {
                 m.name === ci.item.merchant.name ||
                 m.nameAr === ci.item.merchant.nameAr
             );
-            const tierKey = matchedPartner?.subscriptionTier;
+            // Commission model: per-store admin override or platform default
             const frozenCommissionPercent =
-              tierKey && tierKey !== 'custom' && platformSettings.subscriptionPlans?.[tierKey]
-                ? platformSettings.subscriptionPlans[tierKey].commissionPercent
-                : matchedPartner?.commissionPercent ?? platformSettings.defaultCommissionPercent;
+              matchedPartner?.commissionPercent ?? platformSettings.defaultCommissionPercent;
             const frozenCommissionFils = Math.round((subtotalFils * frozenCommissionPercent) / 100);
             const frozenMerchantEarningsFils = Math.max(0, subtotalFils - frozenCommissionFils);
 
@@ -1143,9 +1214,7 @@ export default function App() {
 
             const newOrderObj: Order = {
               id: idx === 0 ? backendOrderId : `${backendOrderId}-${idx}`,
-              code:
-                (idx === 0 && serverRes.success && serverRes.code) ||
-                `RAK-${backendPickupCode.slice(0, 4)}`,
+              code: backendPickupCode,
               pickupCode: backendPickupCode,
               invoiceSequence: seqNum,
               invoiceNumber: formattedInv,
@@ -1160,7 +1229,6 @@ export default function App() {
               commissionPercentAtOrder: frozenCommissionPercent,
               platformCommissionFils: frozenCommissionFils,
               merchantEarningsFils: frozenMerchantEarningsFils,
-              subscriptionTierAtOrder: tierKey,
               item: enrichedItem,
               quantity: ci.quantity,
               totalAed: finalPaid,
@@ -1176,15 +1244,14 @@ export default function App() {
               pickupDate: ci.item.pickupDate,
               status: 'active',
               workflowStatus: 'placed',
-              fulfillmentType: details.fulfillmentType || 'pickup',
-              deliveryAddress: details.fulfillmentType === 'delivery' ? details.deliveryAddress : undefined,
+              fulfillmentType: 'pickup',
+              deliveryAddress: undefined,
               customerId: customerUid,
               customerName: details.customerName,
               customerPhone: details.customerPhone,
-              paymentMethod: details.paymentMethod,
-              paymentStatus: details.paymentStatus,
-              paymentTransactionId: details.paymentTransactionId,
-              paymentGateway: details.paymentGateway,
+              paymentMethod: 'pickup_cash',
+              paymentStatus: 'pay_at_pickup',
+              paymentGateway: 'Pay at Restaurant',
             };
 
             return newOrderObj;
@@ -1192,6 +1259,7 @@ export default function App() {
 
     newOrders.forEach((ord) => {
       void saveOrderToFirestore(ord, customerUid);
+      void saveTransactionLedgerToFirestore(ord, customerUid);
     });
 
     // Decrement stock for each
@@ -1263,137 +1331,7 @@ export default function App() {
     return completeOrderCreation(checkoutItems, details);
   };
 
-  // Handle Return URL after Hosted Ziina / Stripe Payment Redirect (Orders & Partner Subscriptions)
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const paymentStatusParam = params.get('payment_status');
-    const subPaymentParam = params.get('subscription_payment');
-    const intentIdParam = params.get('intent_id');
-
-    if (subPaymentParam) {
-      window.history.replaceState({}, document.title, window.location.pathname);
-
-      if (subPaymentParam === 'cancel' || subPaymentParam === 'failed') {
-        setLiveNotification({
-          title: lang === 'ar' ? '⚠️ تم إلغاء دفع الاشتراك' : '⚠️ Subscription Payment Cancelled',
-          body: lang === 'ar'
-            ? 'لم يتم خصم أي مبلغ ولم تتغير باقتك. يمكنك المحاولة مرة أخرى من بوابة الشركاء.'
-            : 'No charge was made and your plan remains unchanged. You can retry anytime from the Partner Portal.',
-        });
-        setTimeout(() => setLiveNotification(null), 6000);
-        return;
-      }
-
-      if (subPaymentParam === 'success' && intentIdParam) {
-        fetch(`/api/payments/subscription-return-verify/${encodeURIComponent(intentIdParam)}`)
-          .then((res) => res.json())
-          .then((data) => {
-            if (data.success && data.paid && data.merchant) {
-              handleMerchantSubscriptionUpdated(data.merchant);
-              const tierLabel = String(data.merchant.subscriptionTier || '').toUpperCase();
-              setLiveNotification({
-                title: lang === 'ar'
-                  ? `🎉 تم تفعيل باقة ${tierLabel} بنجاح!`
-                  : `🎉 ${tierLabel} Plan Activated!`,
-                body: lang === 'ar'
-                  ? 'تم استلام الدفع وتحديث باقة متجرك ونسبة العمولة ومزايا الباقة تلقائياً.'
-                  : 'Payment confirmed! Your store plan, commission rate, and perks are now active.',
-              });
-              setTimeout(() => setLiveNotification(null), 7000);
-            } else {
-              setLiveNotification({
-                title: lang === 'ar' ? '⚠️ جاري تأكيد اشتراكك' : '⚠️ Verifying Subscription',
-                body: data.error || (lang === 'ar'
-                  ? 'تعذر التحقق الفوري من دفع الاشتراك. يرجى مراجعة بوابة الشركاء بعد لحظات.'
-                  : 'Could not verify subscription payment immediately. Please check Partner Portal shortly.'),
-              });
-              setTimeout(() => setLiveNotification(null), 6500);
-            }
-          })
-          .catch(() => {
-            setLiveNotification({
-              title: lang === 'ar' ? '⚠️ تعذر التحقق من الاشتراك' : '⚠️ Subscription Verification Error',
-              body: lang === 'ar'
-                ? 'يرجى التحقق من اتصالك بالإنترنت ومراجعة باقتك داخل بوابة الشركاء.'
-                : 'Please check your connection and review your active plan in the Partner Portal.',
-            });
-            setTimeout(() => setLiveNotification(null), 6000);
-          });
-      }
-      return;
-    }
-
-    if (!paymentStatusParam) return;
-
-    // Clean URL query params immediately to avoid duplicate execution on refresh
-    window.history.replaceState({}, document.title, window.location.pathname);
-
-    if (paymentStatusParam === 'cancel' || paymentStatusParam === 'failed') {
-      setLiveNotification({
-        title: lang === 'ar' ? '⚠️ تم إلغاء عملية الدفع' : '⚠️ Payment Cancelled',
-        body: lang === 'ar'
-          ? 'لم يتم خصم أي مبلغ. يمكنك إعادة المحاولة أو اختيار الدفع نقداً عند الاستلام.'
-          : 'No charge was made. You can try again or choose Cash on Pickup.',
-      });
-      setTimeout(() => setLiveNotification(null), 5500);
-      return;
-    }
-
-    if (paymentStatusParam === 'success' && intentIdParam) {
-      let pendingRaw: string | null = null;
-      try {
-        pendingRaw = sessionStorage.getItem('flaster_pending_checkout');
-      } catch {
-        pendingRaw = null;
-      }
-
-      fetch(`/api/payments/verify-intent/${encodeURIComponent(intentIdParam)}`)
-        .then((res) => res.json())
-        .then(async (verifyData) => {
-          if (verifyData.success && verifyData.paid && pendingRaw) {
-            const pending = JSON.parse(pendingRaw);
-            try {
-              sessionStorage.removeItem('flaster_pending_checkout');
-            } catch {
-              // ignore
-            }
-            await completeOrderCreation(pending.itemsToBuy || [], {
-              fulfillmentType: pending.fulfillmentType || 'pickup',
-              customerName: pending.customerName || 'Flaster Customer',
-              customerPhone: pending.customerPhone || '+971500000000',
-              deliveryAddress: pending.deliveryAddress,
-              paymentMethod: pending.paymentMethod || 'apple_pay',
-              pointsRedeemed: pending.pointsRedeemed || 0,
-              pointsDiscountAed: pending.pointsDiscountAed || 0,
-              paymentTransactionId: intentIdParam,
-              paymentStatus: 'paid',
-              paymentGateway: verifyData.provider === 'stripe' ? 'Stripe UAE' : 'Ziina UAE',
-            });
-          } else {
-            setLiveNotification({
-              title: lang === 'ar' ? '⚠️ لم يكتمل تأكيد الدفع' : '⚠️ Payment Not Confirmed',
-              body: lang === 'ar'
-                ? 'تعذر التحقق من اكتمال الدفع لدى البوابة. يرجى التحقق من طلباتك أو المحاولة مجدداً.'
-                : 'Could not confirm payment completion with the gateway.',
-            });
-            setTimeout(() => setLiveNotification(null), 5500);
-          }
-        })
-        .catch((err) => {
-          console.warn('[PaymentReturn] Verification failed:', err instanceof Error ? err.message : err);
-          setLiveNotification({
-            title: lang === 'ar' ? '⚠️ تعذر التحقق من الدفع' : '⚠️ Payment Verification Error',
-            body: lang === 'ar'
-              ? 'يرجى التحقق من اتصالك بالإنترنت ومراجعة حالة طلبك.'
-              : 'Please check your internet connection and inspect your order status.',
-          });
-          setTimeout(() => setLiveNotification(null), 5500);
-        });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Update Order Workflow Status (placed -> accepted -> preparing -> ready -> picked_up/delivered -> completed/cancelled)
+  // Update Order Workflow Status (placed -> accepted -> ready -> completed | cancelled)
   const handleUpdateOrderStatus = async (
     orderId: string,
     status: OrderWorkflowStatus | 'collected' | 'new'
@@ -1420,8 +1358,6 @@ export default function App() {
       | 'accepted'
       | 'preparing'
       | 'ready_for_pickup'
-      | 'picked_up'
-      | 'delivered'
       | 'completed'
       | 'cancelled'
       | null = null;
@@ -1429,9 +1365,7 @@ export default function App() {
     else if (status === 'accepted') serverStatus = 'accepted';
     else if (status === 'preparing') serverStatus = 'preparing';
     else if (status === 'ready') serverStatus = 'ready_for_pickup';
-    else if (status === 'picked_up') serverStatus = 'picked_up';
-    else if (status === 'delivered') serverStatus = 'delivered';
-    else if (status === 'completed' || status === 'collected') serverStatus = 'completed';
+    else if (status === 'completed' || status === 'collected' || status === 'picked_up' || status === 'delivered') serverStatus = 'completed';
     else if (status === 'cancelled') serverStatus = 'cancelled';
 
     if (serverStatus) {
@@ -1447,6 +1381,11 @@ export default function App() {
           body: res.error || (lang === 'ar' ? 'انتقال الحالة غير مصرح به.' : 'Unauthorized status transition.'),
         });
         setTimeout(() => setLiveNotification(null), 4500);
+      } else {
+        void updateTransactionLedgerStatusInFirestore(
+          orderId,
+          isCompleting ? 'completed' : status === 'cancelled' ? 'cancelled' : 'active'
+        );
       }
     }
   };
@@ -1501,6 +1440,7 @@ export default function App() {
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status: 'collected', workflowStatus: 'completed' } : o))
     );
+    void updateTransactionLedgerStatusInFirestore(orderId, 'completed');
 
     // Award +15 points on completed order and save permanently to Firestore + localStorage
     if (!firstOrderBonusClaimed && (customerProfile || currentUser)) {
@@ -1570,16 +1510,16 @@ export default function App() {
       requestedBy: customerProfile?.phone || currentUser?.uid || 'customer'
     });
 
-    // Enforce strict policy: allowed ONLY when placed / new (before merchant accepts or prepares)
+    // Enforce strict policy: allowed ONLY when placed / new (before merchant accepts)
     const isAllowedLocally = currentStage === 'placed' || currentStage === 'new';
     if (!serverRes.allowed || !isAllowedLocally) {
       setLiveNotification({
-        title: lang === 'ar' ? '⚠️ تعذر إلغاء أو استرداد الطلب' : '⚠️ Refund Not Allowed at This Stage',
+        title: lang === 'ar' ? '⚠️ تعذر إلغاء الطلب في هذه المرحلة' : '⚠️ Cancellation Not Allowed at This Stage',
         body:
           serverRes.error ||
           (lang === 'ar'
-            ? 'يُسمح بالإلغاء واسترداد المبلغ فقط قبل قبول المتجر للطلب أو البدء في تحضيره. لا يمكن الاسترداد بعد التحضير أو الاستلام.'
-            : 'Cancellation and refund are only permitted before the merchant accepts or starts preparing the order.')
+            ? 'يُسمح بإلغاء الطلب فقط قبل قبول المطعم له. لا يمكن الإلغاء بعد القبول أو التجهيز أو الاستلام.'
+            : 'Order cancellation is only permitted before the restaurant accepts the order.')
       });
       setTimeout(() => setLiveNotification(null), 5500);
       return;
@@ -1592,7 +1532,7 @@ export default function App() {
             ...o,
             status: 'cancelled',
             workflowStatus: 'cancelled',
-            refundStatus: 'refunded',
+            refundStatus: 'cancelled',
             refundReason: reason,
             refundedAt: new Date().toISOString()
           };
@@ -1600,23 +1540,24 @@ export default function App() {
         return o;
       })
     );
+    void updateTransactionLedgerStatusInFirestore(orderId, 'cancelled');
 
     if (target.pointsRedeemed && target.pointsRedeemed > 0) {
       persistLoyaltyPointsDelta(
         target.pointsRedeemed,
         'order_refund',
         lang === 'ar'
-          ? `استرجاع ${target.pointsRedeemed} نقطة بعد إلغاء الطلب ${target.code}`
-          : `Restored ${target.pointsRedeemed} pts for cancelled order ${target.code}`,
+          ? `استرجاع ${target.pointsRedeemed} نقطة بعد إلغاء الطلب ${target.pickupCode || target.code}`
+          : `Restored ${target.pointsRedeemed} pts for cancelled order ${target.pickupCode || target.code}`,
         orderId
       );
     }
 
     setLiveNotification({
-      title: lang === 'ar' ? '↩ تم استرداد الطلب بنجاح' : '↩ Order Refunded Successfully',
+      title: lang === 'ar' ? '✓ تم إلغاء الطلب بنجاح' : '✓ Order Cancelled Successfully',
       body: lang === 'ar' 
-        ? `تم إلغاء الطلب ${target.code} قبل التحضير وإعادة المبلغ ورصيد النقاط كاملاً.` 
-        : `Order ${target.code} cancelled before preparation and funds/points restored.`
+        ? `تم إلغاء الطلب ${target.pickupCode || target.code} قبل قبول المطعم وإرجاع أي نقاط ولاء مستبدلة إلى محفظتك فوراً.` 
+        : `Order ${target.pickupCode || target.code} was cancelled before restaurant acceptance and any redeemed loyalty points were returned to your wallet.`
     });
     setTimeout(() => setLiveNotification(null), 4500);
   };
@@ -1624,7 +1565,6 @@ export default function App() {
   // Customer Authentication Success — preserve saved points & resume pending checkout if gated
   const handleCustomerAuthSuccess = (profile: CustomerProfile) => {
     setCustomerProfile(profile);
-    setSavedAddresses(profile.savedAddresses);
     setLoyaltyPoints((prev) => Math.max(prev, profile.loyaltyPoints || 0));
     setIsCustomerAuthOpen(false);
     setAuthRequiredForCheckout(false);
@@ -2035,7 +1975,7 @@ export default function App() {
   const maxFeaturedItems = React.useMemo(() => {
     const maxMerchantIds = new Set(
       merchantPartners
-        .filter((m) => m.subscriptionTier === 'max' && m.isOpen !== false && !m.disabled)
+        .filter((m) => (m.isSpotlight || (m.subscriptionTier === 'max' && !m.disabled)) && m.isOpen !== false)
         .map((m) => m.id)
     );
     if (maxMerchantIds.size === 0) return [];
@@ -2172,7 +2112,6 @@ export default function App() {
         onOpenLoyalty={() => setIsLoyaltyOpen(true)}
         customerProfile={customerProfile}
         onOpenAuth={() => setIsCustomerAuthOpen(true)}
-        onOpenAddresses={() => setIsAddressModalOpen(true)}
         onOpenFaq={() => setIsFaqModalOpen(true)}
         onOpenSupport={() => setIsSupportModalOpen(true)}
         isDarkMode={isDarkMode}
@@ -2188,22 +2127,49 @@ export default function App() {
         }}
         onOpenPartnerModal={() => setIsPartnerModalOpen(true)}
         onLogoutCustomer={async () => {
+          // 1. Fully sign out Firebase Auth & clear AuthContext synchronously
           try {
             await signOut();
           } catch {
-            // ignore signOut failure
+            // continue local session cleanup even if network signOut fails
           }
+
+          // 2. Clear all locally stored user/session/wallet/cart/portal state (keeps SW & Web Push intact)
           setPortalSessionToken(null);
+          clearLocalUserSessionStorage();
+          lastSyncedAuthUidRef.current = null;
+
+          // 3. Reset all in-memory user, profile, cart, orders, wallet, and modal states
+          //    (also causes all user-scoped Firestore onSnapshot listeners to unsubscribe cleanly)
           setCustomerProfile(null);
+          setOrders([]);
+          setCartItems([]);
+          setCheckoutItems([]);
+          setPendingCheckoutAfterAuth(null);
+          setFavorites([]);
           setLoyaltyPoints(0);
+          setCustomerWalletSnapshot(null);
+          setFirstOrderBonusClaimed(false);
+          setReceiptOrder(null);
+          setMagicLinkVerifiedResult(null);
+          setAuthRequiredForCheckout(false);
           setIsMerchantAuthenticated(false);
           setAuthenticatedMerchant(null);
+          setIsOrdersOpen(false);
+          setIsCartOpen(false);
+          setIsLoyaltyOpen(false);
+          setIsPaymentOpen(false);
+          setIsReceiptModalOpen(false);
           setViewMode('consumer');
+
           setLiveNotification({
-            title: lang === 'ar' ? 'تم تسجيل الخروج' : 'Logged Out',
-            body: lang === 'ar' ? 'يمكنك الدخول في أي وقت واستخدام رصيدك' : 'You can log back in anytime'
+            title: lang === 'ar' ? 'تم تسجيل الخروج بالكامل' : 'Signed Out',
+            body:
+              lang === 'ar'
+                ? 'يمكنك الآن تسجيل الدخول بحساب مختلف في أي وقت.'
+                : 'You are signed out and can sign in with a different account anytime.',
           });
-          setTimeout(() => setLiveNotification(null), 3000);
+          setTimeout(() => setLiveNotification(null), 3500);
         }}
       />
 
@@ -2223,10 +2189,11 @@ export default function App() {
             onAddPartnerStore={handleAddPartnerStore}
             onDeleteMerchant={handleDeleteMerchant}
             onUpdateMerchantStatus={handleUpdateMerchantStatus}
-            onToggleMerchantDelivery={handleToggleMerchantDelivery}
             onUpdateMerchantNotificationSettings={handleUpdateMerchantNotificationSettings}
             platformSettings={platformSettings}
             onUpdatePlatformSettings={setPlatformSettings}
+            monthlyInvoices={monthlyInvoices}
+            onSaveMonthlyInvoice={handleSaveMonthlyInvoice}
             onSwitchToMarketplace={() => setViewMode('consumer')}
             onOpenReceipt={(ord) => {
               setReceiptOrder(ord);
@@ -2281,8 +2248,6 @@ export default function App() {
             }
             onToggleMerchantOpen={handleToggleMerchantOpen}
             onUpdateMerchantNotificationSettings={handleUpdateMerchantNotificationSettings}
-            onToggleMerchantDelivery={handleToggleMerchantDelivery}
-            onSubscriptionUpdated={handleMerchantSubscriptionUpdated}
             platformCommissionPercent={platformCommissionRate}
             platformSettings={platformSettings}
             onUpdateStock={handleUpdateStock}
@@ -2619,18 +2584,23 @@ export default function App() {
         </main>
       )}
 
-      {/* Minimal Footer: Only Copyright & Ras Al Khaimah Licensing Statement */}
+      {/* Minimal Footer: Copyright, Ras Al Khaimah Licensing Statement & App Version */}
       <footer className="bg-[#FFFDF9] border-t border-[#EAE4DC] mt-16 text-xs text-[#78716C] py-6">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#78716C] text-center sm:text-start">
             <p className="font-semibold text-[#1C1917]">
               © {new Date().getFullYear()} Flaster • فلاستر. {lang === 'ar' ? 'جميع الحقوق محفوظة.' : 'All rights reserved.'}
             </p>
-            <p className="font-metric">
-              {lang === 'ar'
-                ? 'مرخص ومعتمد في إمارة رأس الخيمة • دولة الإمارات العربية المتحدة'
-                : 'Licensed and certified in Ras Al Khaimah • United Arab Emirates'}
-            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 font-metric">
+              <span>
+                {lang === 'ar'
+                  ? 'مرخص ومعتمد في إمارة رأس الخيمة • دولة الإمارات العربية المتحدة'
+                  : 'Licensed and certified in Ras Al Khaimah • United Arab Emirates'}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-[#FAF7F2] border border-[#EAE4DC] text-[10px] font-bold text-[#57534E]">
+                v{APP_VERSION}
+              </span>
+            </div>
           </div>
         </div>
       </footer>
@@ -2652,13 +2622,12 @@ export default function App() {
         orders={orders}
         lang={lang}
         onClose={() => setIsOrdersOpen(false)}
-        onMarkCollected={handleMarkOrderCollected}
         onViewReceipt={(ord) => {
           setReceiptOrder(ord);
           setIsReceiptModalOpen(true);
         }}
         onRequestRefund={(ord) => {
-          handleRefundOrder(ord.id, lang === 'ar' ? 'طلب إلغاء واسترداد من العميل قبل التحضير' : 'Customer cancellation request before preparation');
+          handleRefundOrder(ord.id, lang === 'ar' ? 'طلب إلغاء من العميل قبل قبول المطعم' : 'Customer cancellation request before restaurant acceptance');
         }}
       />
 
@@ -2678,11 +2647,7 @@ export default function App() {
         itemsToBuy={checkoutItems}
         lang={lang}
         customerPointsBalance={loyaltyPoints}
-        savedAddresses={savedAddresses}
         customerProfile={customerProfile}
-        storeOffersDelivery={
-          checkoutItems.length > 0 ? doesItemStoreOfferDelivery(checkoutItems[0].item) : false
-        }
         onPaymentSuccess={handlePaymentSuccess}
       />
 
@@ -2738,22 +2703,7 @@ export default function App() {
         onClearMagicLinkResult={() => setMagicLinkVerifiedResult(null)}
       />
 
-      {/* Address Management Modal (Home, Work, Pickup Location) */}
-      <AddressManagerModal
-        isOpen={isAddressModalOpen}
-        onClose={() => setIsAddressModalOpen(false)}
-        lang={lang}
-        addresses={savedAddresses}
-        onSaveAddresses={(updatedAddrs) => {
-          setSavedAddresses(updatedAddrs);
-          if (customerProfile) {
-            setCustomerProfile({ ...customerProfile, savedAddresses: updatedAddrs });
-          }
-        }}
-        regions={regions}
-      />
-
-      {/* Official UAE Digital Receipt / Tax Invoice & Refund Modal */}
+      {/* Official UAE Digital Receipt & Order Cancellation Modal */}
       <DigitalReceiptModal
         isOpen={isReceiptModalOpen}
         onClose={() => {

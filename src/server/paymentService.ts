@@ -101,11 +101,40 @@ export function registerHostedIntentForTest(record: HostedPaymentIntentRecord): 
 }
 
 /**
+ * Master server feature flag for online payments (Ziina / Stripe / subscriptions).
+ * Defaults to FALSE when unset or set to anything other than "true".
+ */
+export function isOnlinePaymentsEnabled(): boolean {
+  return (process.env.ONLINE_PAYMENTS_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
+/**
  * Checks Gateway Production Configuration.
  * Test mode is controlled exclusively by ZIINA_TEST_MODE.
- * Supported payment methods are strictly Credit/Debit Card, Apple Pay, and Cash on Pickup.
  */
 export function getPaymentGatewayConfig() {
+  if (!isOnlinePaymentsEnabled()) {
+    return {
+      enabled: false,
+      onlinePaymentsEnabled: false,
+      provider: 'Pay at Restaurant (Direct)',
+      activeGateway: 'disabled' as const,
+      hasLiveGateway: false,
+      hasZiina: false,
+      hasStripe: false,
+      isLive: false,
+      testMode: false,
+      mode: 'disabled' as const,
+      hasLiveStripeKey: false,
+      hasPublishableKey: false,
+      applePayConfigured: false,
+      supportedPaymentMethods: ['pickup_cash'] as const,
+      supportedCurrencies: ['AED'],
+      commissionRatePercent: getPlatformSettings().defaultCommissionPercent,
+      cashOnPickupSupported: true,
+    };
+  }
+
   const ziinaToken = (process.env.ZIINA_API_TOKEN || '').trim();
   const isTestMode = process.env.ZIINA_TEST_MODE === 'true';
   const stripeSecretKey = (process.env.STRIPE_SECRET_KEY || '').trim();
@@ -165,6 +194,16 @@ export async function createHostedPaymentIntent(params: {
   status: 'pending' | 'completed';
   error?: string;
 }> {
+  if (!isOnlinePaymentsEnabled()) {
+    return {
+      success: false,
+      provider: 'sandbox',
+      mode: 'sandbox',
+      intentId: '',
+      status: 'pending',
+      error: 'Online payments are not enabled. All orders are paid directly at the restaurant.',
+    };
+  }
   if (!Number.isInteger(params.amountFils) || params.amountFils < 200) {
     return {
       success: false,
@@ -342,13 +381,23 @@ export async function verifyHostedPaymentIntent(intentId: string): Promise<{
   success: boolean;
   paid: boolean;
   status: string;
-  provider: 'ziina' | 'stripe' | 'sandbox';
+  provider: 'ziina' | 'stripe' | 'sandbox' | 'disabled';
   amountFils?: number;
   intentId: string;
   error?: string;
 }> {
   const existing = hostedIntents.get(intentId);
   const config = getPaymentGatewayConfig();
+  if (!config.onlinePaymentsEnabled) {
+    return {
+      success: false,
+      paid: false,
+      status: 'disabled',
+      provider: 'disabled',
+      intentId,
+      error: 'Online payments are not enabled.',
+    };
+  }
 
   // Check Ziina API v2 if token configured or intent is Ziina
   if (config.hasZiina && (!existing || existing.provider === 'ziina')) {
@@ -636,6 +685,12 @@ export async function registerZiinaWebhook(customBaseUrl?: string): Promise<{
   webhookUrl?: string;
   error?: string;
 }> {
+  if (!isOnlinePaymentsEnabled()) {
+    return {
+      success: false,
+      error: 'Online payments are not enabled.',
+    };
+  }
   const ziinaToken = (process.env.ZIINA_API_TOKEN || '').trim();
   const webhookSecret = (process.env.ZIINA_WEBHOOK_SECRET || '').trim();
 
@@ -973,6 +1028,17 @@ export async function createSubscriptionCheckoutIntent(params: {
   status: 'pending' | 'completed';
   error?: string;
 }> {
+  if (!isOnlinePaymentsEnabled()) {
+    return {
+      success: false,
+      provider: 'sandbox',
+      mode: 'sandbox',
+      recurringSupported: false,
+      intentId: '',
+      status: 'pending',
+      error: 'Online subscription payments are not enabled.',
+    };
+  }
   if (!Number.isInteger(params.amountFils) || params.amountFils < 200) {
     return {
       success: false,
@@ -1308,7 +1374,7 @@ export async function verifyAndActivateSubscriptionIntent(params: {
     success: true,
     paid: true,
     merchant: activated.merchant,
-    provider: verification.provider,
+    provider: verification.provider === 'disabled' ? undefined : verification.provider,
   };
 }
 

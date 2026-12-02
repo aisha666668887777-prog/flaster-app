@@ -1,6 +1,6 @@
 import { adminDb } from './adminAuth.ts';
 import { INITIAL_SURPLUS_ITEMS, INITIAL_MERCHANT_LISTINGS } from '../data/mockData.ts';
-import type { FirestoreMerchant, FirestoreMerchantPrivate, FirestoreSurplusItem } from '../types/index.ts';
+import type { FirestoreSurplusItem } from '../types/index.ts';
 
 export interface SeedResult {
   success: boolean;
@@ -30,9 +30,7 @@ export async function seedInitialDatabase(): Promise<SeedResult> {
 
   const nowIso = new Date().toISOString();
 
-  // 1. Extract and seed distinct merchants from mock data
-  const merchantsMap = new Map<string, FirestoreMerchant>();
-  const merchantsPrivateMap = new Map<string, FirestoreMerchantPrivate>();
+  // 1. Seed distinct merchants split across public /merchants and private /merchants_private
 
   // Fixed merchant IDs derived from items
   const merchantConfigs = [
@@ -86,13 +84,16 @@ export async function seedInitialDatabase(): Promise<SeedResult> {
   // Write Merchants to Firestore
   for (const m of merchantConfigs) {
     try {
-      const publicDoc: FirestoreMerchant = {
+      const publicDoc = {
         id: m.id,
         name: m.name,
         nameAr: m.nameAr,
-        verified: true,
+        isOpen: true,
+        offersDelivery: false,
+        isVerified: true,
+        isSpotlight: false,
+        activeListingsCount: 0,
         rating: 4.9,
-        reviewsCount: 180,
         neighborhood: m.neighborhood,
         neighborhoodAr: m.neighborhoodAr,
         address: m.address,
@@ -101,18 +102,18 @@ export async function seedInitialDatabase(): Promise<SeedResult> {
         lng: m.lng,
         avatar: m.avatar,
         category: m.category,
-        status: 'active',
-        createdAt: nowIso,
         updatedAt: nowIso
       };
 
-      const privateDoc: FirestoreMerchantPrivate = {
+      const privateDoc = {
         merchantId: m.id,
         ownerUid: m.ownerUid,
-        contactPhone: m.contactPhone,
+        phone: m.contactPhone,
         notificationEmail: `orders@${m.id}.ae`,
         tradeLicenseNumber: `RAK-DED-${Math.floor(100000 + Math.random() * 900000)}`,
-        commissionRatePercent: 15,
+        commissionPercent: 15,
+        totalSalesAed: 0,
+        totalSalesFils: 0,
         createdAt: nowIso,
         updatedAt: nowIso
       };

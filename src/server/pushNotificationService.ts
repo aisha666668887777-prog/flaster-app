@@ -239,8 +239,9 @@ async function loadMerchantSubscriptions(merchantId: string): Promise<StoredPush
 
 async function syncMerchantPushCountToFirestore(merchantId: string, count: number): Promise<void> {
   try {
-    await adminDb.collection('merchants').doc(merchantId).set(
+    await adminDb.collection('merchants_private').doc(merchantId).set(
       {
+        merchantId,
         pushEnabled: count > 0,
         pushSubscriptionCount: count,
         updatedAt: new Date().toISOString(),

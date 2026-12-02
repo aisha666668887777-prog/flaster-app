@@ -30,7 +30,8 @@ import {
   Camera,
   BellRing,
   Mail,
-  Truck
+  FileText,
+  Printer
 } from 'lucide-react';
 import { 
   Order, 
@@ -44,12 +45,15 @@ import {
   SurplusItem,
   Category,
   OfferSection,
-  OrderNotificationLog
+  OrderNotificationLog,
+  MonthlyInvoiceRecord,
+  MonthlyInvoiceStatus
 } from '../types';
 import { translations } from '../translations';
 import { useAuth } from '../context/AuthContext';
+import { isVerifiedFirebaseAdminUser } from '../firebase/auth';
+import { APP_VERSION } from '../pwa/appVersion';
 import { 
-  ADMIN_EMAIL_ALLOWLIST, 
   CUSTOMER_SERVICE_FEE_AED,
   DEFAULT_PLATFORM_SETTINGS, 
   MIN_MERCHANT_ITEM_PRICE_AED,
@@ -79,8 +83,11 @@ import {
   approveSocialFollowClaimInFirestore,
   rejectSocialFollowClaimInFirestore,
   revokeSocialFollowClaimInFirestore,
-  updateMerchantDeliveryStatusInFirestore,
-  updateMerchantNotificationEmailInFirestore
+  updateMerchantNotificationEmailInFirestore,
+  subscribeToMerchantPrivatePartners,
+  mergePublicAndPrivateMerchants,
+  migrateLegacyMerchantPrivateFieldsInFirestore,
+  type MerchantPrivateRecord
 } from '../firebase/db';
 import { getAuthHeaders, setPortalSessionToken } from '../firebase/authHeaders';
 import { registerCatalogItemOnBackend } from '../firebase/orders';
@@ -101,7 +108,6 @@ interface AdminFoundersDashboardProps {
   onAddPartnerStore?: (partner: MerchantPartner, initialItem?: SurplusItem) => void;
   onDeleteMerchant?: (merchantId: string) => void;
   onUpdateMerchantStatus?: (merchantId: string, disabled: boolean) => void;
-  onToggleMerchantDelivery?: (merchantId: string, offersDelivery: boolean) => void;
   onUpdateMerchantNotificationSettings?: (
     merchantId: string,
     updates: {
@@ -112,6 +118,8 @@ interface AdminFoundersDashboardProps {
   ) => void;
   platformSettings?: PlatformSettings;
   onUpdatePlatformSettings?: (settings: PlatformSettings) => void;
+  monthlyInvoices?: MonthlyInvoiceRecord[];
+  onSaveMonthlyInvoice?: (record: MonthlyInvoiceRecord) => Promise<boolean>;
 }
 
 export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
@@ -129,33 +137,20 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   onAddPartnerStore,
   onDeleteMerchant,
   onUpdateMerchantStatus,
-  onToggleMerchantDelivery,
   onUpdateMerchantNotificationSettings,
   platformSettings = DEFAULT_PLATFORM_SETTINGS,
   onUpdatePlatformSettings,
+  monthlyInvoices = [],
+  onSaveMonthlyInvoice,
 }) => {
   const isArabic = lang === 'ar';
   const t = translations[lang];
   const { currentUser, signInWithGoogle } = useAuth();
 
-  // Admin Protection Gate state
-  const isFirebaseAdmin = Boolean(
-    currentUser?.isAdmin ||
-    currentUser?.role === 'super_admin' ||
-    (currentUser?.email && ADMIN_EMAIL_ALLOWLIST.includes(currentUser.email.toLowerCase()))
-  );
-  const [adminPinVerified, setAdminPinVerified] = useState(false);
-  const [adminPinInput, setAdminPinInput] = useState('');
-  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+  // Admin Protection Gate state — strictly verified Firebase Auth admin only (no localStorage or PIN bypass)
+  const isFirebaseAdmin = isVerifiedFirebaseAdminUser(currentUser);
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [gatewayStatus, setGatewayStatus] = useState<{
-    mode: 'live' | 'test' | 'sandbox';
-    provider: string;
-    hasLiveGateway: boolean;
-    hasZiina: boolean;
-    hasStripe: boolean;
-  } | null>(null);
   const [opsStatus, setOpsStatus] = useState<{
     uptimeSec: number;
     counters: {
@@ -180,6 +175,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       adminAlertEmailConfigured: boolean;
       webPushConfigured: boolean;
       portalSecretConfigured: boolean;
+      portalSecretWarning?: string | null;
       pickupPepperConfigured: boolean;
       appUrlConfigured: boolean;
     };
@@ -201,26 +197,116 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     Record<string, { ok: boolean; text: string }>
   >({});
 
-  const isAuthorizedAdmin = isFirebaseAdmin || adminPinVerified;
+  const isAuthorizedAdmin = isFirebaseAdmin;
   const adminActorIdentifier = currentUser?.email || currentUser?.uid || 'admin-console';
 
-  const [activeTab, setActiveTab] = useState<'orders' | 'merchants' | 'users' | 'settings' | 'crm'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'invoices' | 'merchants' | 'users' | 'settings' | 'crm'>('orders');
   const [orderSearch, setOrderSearch] = useState('');
-  const [paymentFilter, setPaymentFilter] = useState<'all' | 'electronic' | 'cash'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [storeToast, setStoreToast] = useState<string | null>(null);
   const [commissionError, setCommissionError] = useState<string | null>(null);
 
-  // Per-store partner commissions registry (clean production state synced from Firestore & backend)
+  // Monthly Invoice Report state
+  const [selectedInvoiceMonth, setSelectedInvoiceMonth] = useState<string>(
+    () => new Date().toISOString().slice(0, 7)
+  );
+  const [selectedInvoiceMerchantId, setSelectedInvoiceMerchantId] = useState<string>('all');
+  const [invoiceDrafts, setInvoiceDrafts] = useState<
+    Record<string, { status: MonthlyInvoiceStatus; date: string; note: string }>
+  >({});
+  const [savingInvoiceKey, setSavingInvoiceKey] = useState<string | null>(null);
+  const [invoiceToast, setInvoiceToast] = useState<string | null>(null);
+  const [showPrintableInvoiceSummary, setShowPrintableInvoiceSummary] = useState<boolean>(false);
+
+  // Per-store partner commissions registry (public /merchants merged with Admin-only /merchants_private)
+  const [privateMerchantMap, setPrivateMerchantMap] = useState<Record<string, MerchantPrivateRecord>>({});
+  const [privacyMigrationStatus, setPrivacyMigrationStatus] = useState<{
+    running: boolean;
+    scanned?: number;
+    migrated?: number;
+    alreadyClean?: number;
+    error?: string;
+  }>({ running: false });
+  const hasAutoMigratedPrivacyRef = React.useRef(false);
+
   const [partnerStores, setPartnerStores] = useState<MerchantPartner[]>(
     propMerchantPartners || []
   );
 
   useEffect(() => {
-    if (propMerchantPartners) {
-      setPartnerStores(propMerchantPartners);
+    if (!isFirebaseAdmin) return;
+    const unsub = subscribeToMerchantPrivatePartners((privMap) => {
+      setPrivateMerchantMap(privMap);
+    });
+    return () => unsub();
+  }, [isFirebaseAdmin]);
+
+  useEffect(() => {
+    if (!propMerchantPartners) return;
+    const mergedFromDb = mergePublicAndPrivateMerchants(propMerchantPartners, privateMerchantMap);
+    setPartnerStores((prev) => {
+      const dbIds = new Set(mergedFromDb.map((m) => m.id));
+      const extras = prev.filter((p) => !dbIds.has(p.id));
+      return [...mergedFromDb, ...extras];
+    });
+  }, [propMerchantPartners, privateMerchantMap]);
+
+  const handleRunMerchantPrivacyMigration = React.useCallback(async (silent = false) => {
+    setPrivacyMigrationStatus({ running: true });
+    try {
+      const clientReport = await migrateLegacyMerchantPrivateFieldsInFirestore();
+      try {
+        const headers = await getAuthHeaders();
+        await fetch('/api/finance/admin/migrate-merchants-privacy', {
+          method: 'POST',
+          headers,
+        });
+      } catch {
+        // Client Admin Firestore migration is authoritative on Starter Tier
+      }
+      setPrivacyMigrationStatus({
+        running: false,
+        scanned: clientReport.scanned,
+        migrated: clientReport.migrated,
+        alreadyClean: clientReport.alreadyClean,
+        error: clientReport.errors.length > 0 ? clientReport.errors[0] : undefined,
+      });
+      if (!silent) {
+        if (clientReport.errors.length > 0) {
+          setStoreToast(
+            isArabic
+              ? `اكتمل الفحص مع تنبيه: تم نقل ${clientReport.migrated} متجر، خطأ: ${clientReport.errors[0]}`
+              : `Migration checked: ${clientReport.migrated} migrated, warning: ${clientReport.errors[0]}`
+          );
+        } else if (clientReport.migrated > 0) {
+          setStoreToast(
+            isArabic
+              ? `تم نقل البيانات الخاصة لـ ${clientReport.migrated} مطعم بأمان إلى merchants_private وتنظيف merchants ✓`
+              : `Safely migrated private fields for ${clientReport.migrated} restaurant(s) to merchants_private ✓`
+          );
+        } else {
+          setStoreToast(
+            isArabic
+              ? `جميع المطاعم (${clientReport.scanned}) محمية بالفعل — لا توجد حقول خاصة في merchants ✓`
+              : `All ${clientReport.scanned} restaurant(s) are already clean — zero private fields in /merchants ✓`
+          );
+        }
+        setTimeout(() => setStoreToast(null), 5000);
+      }
+    } catch (err) {
+      setPrivacyMigrationStatus({
+        running: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-  }, [propMerchantPartners]);
+  }, [isArabic]);
+
+  // Automatically verify & migrate any legacy private fields once when Firebase Admin opens the console
+  useEffect(() => {
+    if (!isFirebaseAdmin || hasAutoMigratedPrivacyRef.current) return;
+    hasAutoMigratedPrivacyRef.current = true;
+    void handleRunMerchantPrivacyMigration(true);
+  }, [isFirebaseAdmin, handleRunMerchantPrivacyMigration]);
 
   // Commission Audit Logs (who, when, oldValue, newValue)
   const [commissionLogs, setCommissionLogs] = useState<CommissionAuditLog[]>([]);
@@ -293,16 +379,15 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     });
   }, [platformSettings.subscriptionPlans]);
 
-  // Fetch initial commission logs, merchant account statuses & payment gateway readiness from server when authorized
+  // Fetch initial commission logs & merchant account statuses from server when authorized
   useEffect(() => {
     if (!isAuthorizedAdmin) return;
     let active = true;
     (async () => {
       try {
         const headers = await getAuthHeaders();
-        const [logsRes, gwRes, merchantsRes, opsRes, pushLogsRes] = await Promise.all([
+        const [logsRes, merchantsRes, opsRes, pushLogsRes] = await Promise.all([
           fetch('/api/finance/commissions/logs', { headers }),
-          fetch('/api/payments/gateway-status'),
           fetch('/api/auth/merchants', { headers }),
           fetch('/api/auth/ops-status', { headers }),
           fetch('/api/push/logs', { headers }),
@@ -312,12 +397,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           const data = await logsRes.json();
           if (data.success && Array.isArray(data.logs)) {
             setCommissionLogs(data.logs);
-          }
-        }
-        if (gwRes.ok) {
-          const data = await gwRes.json();
-          if (data.success && data.gateway) {
-            setGatewayStatus(data.gateway);
           }
         }
         if (opsRes.ok) {
@@ -776,37 +855,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setTimeout(() => setStoreToast(null), 4000);
   };
 
-  const handleTogglePartnerDelivery = async (storeId: string, currentOffersDelivery: boolean) => {
-    const nextOffersDelivery = !currentOffersDelivery;
-    setPartnerStores((prev) =>
-      prev.map((m) => (m.id === storeId ? { ...m, offersDelivery: nextOffersDelivery } : m))
-    );
-    if (onToggleMerchantDelivery) {
-      onToggleMerchantDelivery(storeId, nextOffersDelivery);
-    }
-    void updateMerchantDeliveryStatusInFirestore(storeId, nextOffersDelivery);
-    try {
-      const headers = await getAuthHeaders();
-      await fetch(`/api/finance/merchants/${encodeURIComponent(storeId)}/delivery-status`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ offersDelivery: nextOffersDelivery }),
-      });
-    } catch {
-      // Firestore & state already updated
-    }
-    setStoreToast(
-      nextOffersDelivery
-        ? isArabic
-          ? '🚚 تم تفعيل توصيل المطعم المباشر لهذا المتجر.'
-          : '🚚 Store direct delivery enabled.'
-        : isArabic
-          ? '🏪 تم إيقاف التوصيل — استلام من الفرع فقط لهذا المتجر.'
-          : '🏪 Store delivery disabled — self-pickup only.'
-    );
-    setTimeout(() => setStoreToast(null), 3500);
-  };
-
   // Helper to determine exact commission rate for an order:
   // ALWAYS honors the historical snapshot frozen at order creation time so past sales never change!
   const getOrderCommissionRate = (order: Order): number => {
@@ -824,46 +872,110 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     return matched ? resolveEffectiveMerchantCommission(matched, platformSettings) : commissionRate;
   };
 
+  const getOrderSalesFils = (order: Order): number => {
+    if (typeof order.subtotalFils === 'number' && Number.isFinite(order.subtotalFils)) {
+      return Math.max(0, Math.round(order.subtotalFils));
+    }
+    return order.totalFils ?? aedToFils(order.totalAed);
+  };
+
+  const getOrderPointsDiscountFils = (order: Order): number => {
+    if (typeof order.pointsDiscountFils === 'number' && Number.isFinite(order.pointsDiscountFils)) {
+      return Math.max(0, Math.round(order.pointsDiscountFils));
+    }
+    return Math.max(0, aedToFils(order.pointsDiscountAed || 0));
+  };
+
   const getOrderCommissionFils = (order: Order): number => {
     if (typeof order.platformCommissionFils === 'number' && Number.isFinite(order.platformCommissionFils)) {
       return Math.max(0, Math.round(order.platformCommissionFils));
     }
     const rate = getOrderCommissionRate(order);
-    const orderFils = order.subtotalFils ?? order.totalFils ?? aedToFils(order.totalAed);
+    const orderFils = getOrderSalesFils(order);
     return Math.round((orderFils * rate) / 100);
+  };
+
+  const getOrderNetCommissionDueFils = (order: Order): number => {
+    return getOrderCommissionFils(order) - getOrderPointsDiscountFils(order);
   };
 
   const getOrderCommissionAmount = (order: Order): number => {
     return filsToAed(getOrderCommissionFils(order));
   };
 
-  // Financial Calculations in integer fils
-  const totalGrossSalesFils = orders.reduce(
-    (sum, o) => sum + (o.status !== 'cancelled' ? (o.totalFils ?? aedToFils(o.totalAed)) : 0),
+  const normalizeOrderStage = (order: Order): 'placed' | 'accepted' | 'ready' | 'completed' | 'cancelled' => {
+    const raw = (order.workflowStatus || order.status || 'placed').toLowerCase();
+    if (order.status === 'cancelled' || raw === 'cancelled' || raw === 'refunded' || raw === 'expired') {
+      return 'cancelled';
+    }
+    if (order.status === 'collected' || raw === 'completed' || raw === 'collected' || raw === 'delivered' || raw === 'picked_up') {
+      return 'completed';
+    }
+    if (raw === 'ready') return 'ready';
+    if (raw === 'accepted' || raw === 'preparing') return 'accepted';
+    return 'placed';
+  };
+
+  const formatOrderStageLabel = (stage: ReturnType<typeof normalizeOrderStage>): string => {
+    switch (stage) {
+      case 'placed':
+        return isArabic ? 'تم الطلب' : 'Placed';
+      case 'accepted':
+        return isArabic ? 'مقبول' : 'Accepted';
+      case 'ready':
+        return isArabic ? 'جاهز للاستلام' : 'Ready';
+      case 'completed':
+        return isArabic ? 'مكتمل' : 'Completed';
+      case 'cancelled':
+        return isArabic ? 'ملغي' : 'Cancelled';
+    }
+  };
+
+  const isCompletedOrder = (o: Order): boolean => normalizeOrderStage(o) === 'completed';
+
+  // Financial Calculations in integer fils — STRICTLY FROM COMPLETED ORDERS ONLY
+  const completedOrders = orders.filter(isCompletedOrder);
+  const activeOrders = orders.filter((o) => {
+    const stage = normalizeOrderStage(o);
+    return stage === 'placed' || stage === 'accepted' || stage === 'ready';
+  });
+
+  const totalCompletedSalesFils = completedOrders.reduce((sum, o) => sum + getOrderSalesFils(o), 0);
+  const totalGrossSales = filsToAed(totalCompletedSalesFils);
+
+  const completedGrossCommissionFils = completedOrders.reduce(
+    (sum, o) => sum + getOrderCommissionFils(o),
     0
   );
-  const totalGrossSales = filsToAed(totalGrossSalesFils);
-
-  const platformNetCommissionFils = orders
-    .filter((o) => o.status !== 'cancelled')
-    .reduce((sum, o) => sum + getOrderCommissionFils(o), 0);
-  const platformNetCommission = filsToAed(platformNetCommissionFils);
-
-  const completedOrders = orders.filter(
-    (o) => o.status === 'collected' || o.workflowStatus === 'delivered' || o.workflowStatus === 'completed'
+  const completedNetCommissionDueFils = completedOrders.reduce(
+    (sum, o) => sum + getOrderNetCommissionDueFils(o),
+    0
   );
-  const activeOrders = orders.filter((o) => o.status === 'active');
-  const totalMealsSaved = orders.reduce((sum, o) => sum + (o.status !== 'cancelled' ? o.quantity : 0), 0);
-  const totalCo2Saved = orders.reduce((sum, o) => sum + (o.status !== 'cancelled' ? o.co2SavedKg : 0), 0).toFixed(1);
 
-  // Filtered orders
+  // Commission Collected = sum of positive final amounts across PAID monthly restaurant invoices
+  const commissionCollectedFils = monthlyInvoices
+    .filter((inv) => inv.status === 'paid')
+    .reduce((sum, inv) => sum + Math.max(0, Math.round(inv.netAmountDueFils || 0)), 0);
+  const commissionReceivableFils = Math.max(
+    0,
+    Math.max(0, completedNetCommissionDueFils) - commissionCollectedFils
+  );
+
+  const commissionCollectedAed = filsToAed(commissionCollectedFils);
+  const commissionReceivableAed = filsToAed(commissionReceivableFils);
+  const paidInvoicesCount = monthlyInvoices.filter((inv) => inv.status === 'paid').length;
+
+  const totalMealsSaved = completedOrders.reduce((sum, o) => sum + o.quantity, 0);
+  const totalCo2Saved = completedOrders.reduce((sum, o) => sum + o.co2SavedKg, 0).toFixed(1);
+
+  // Filtered orders (simplified stages, Pay at Restaurant only)
   const filteredOrders = orders.filter((o) => {
-    if (paymentFilter === 'electronic' && o.paymentMethod === 'pickup_cash') return false;
-    if (paymentFilter === 'cash' && o.paymentMethod !== 'pickup_cash') return false;
-    if (statusFilter !== 'all' && (o.workflowStatus || o.status) !== statusFilter) return false;
+    const stage = normalizeOrderStage(o);
+    if (statusFilter !== 'all' && stage !== statusFilter) return false;
     if (orderSearch.trim()) {
       const q = orderSearch.toLowerCase();
-      const codeMatch = o.code.toLowerCase().includes(q);
+      const displayCode = (o.pickupCode || o.code || '').toLowerCase();
+      const codeMatch = displayCode.includes(q) || o.code.toLowerCase().includes(q);
       const nameMatch = (o.customerName || '').toLowerCase().includes(q);
       const itemMatch = (o.item.title.ar + o.item.title.en).toLowerCase().includes(q);
       if (!codeMatch && !nameMatch && !itemMatch) return false;
@@ -871,11 +983,254 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     return true;
   });
 
-  // Export Orders CSV for Accounting with robust Blob & UTF-8 BOM formatting
+  // Monthly Invoice Report builder (Completed orders only, grouped per restaurant for selected month)
+  const availableInvoiceMonths = Array.from(
+    new Set([
+      new Date().toISOString().slice(0, 7),
+      ...completedOrders
+        .map((o) => (o.createdAt || '').slice(0, 7))
+        .filter((m) => /^\d{4}-\d{2}$/.test(m)),
+      ...monthlyInvoices
+        .map((inv) => inv.month)
+        .filter((m) => /^\d{4}-\d{2}$/.test(m)),
+    ])
+  ).sort((a, b) => b.localeCompare(a));
+
+  const monthlyInvoiceRows = (() => {
+    const monthCompletedOrders = completedOrders.filter(
+      (o) => (o.createdAt || '').slice(0, 7) === selectedInvoiceMonth
+    );
+
+    const resolveMerchantForOrder = (o: Order) => {
+      const matched = partnerStores.find(
+        (p) =>
+          p.id === o.item.merchant.id ||
+          p.name.toLowerCase() === o.item.merchant.name.toLowerCase() ||
+          p.nameAr === o.item.merchant.nameAr
+      );
+      return {
+        id: matched?.id || o.item.merchant.id || o.item.merchant.name,
+        name: matched?.name || o.item.merchant.name,
+        nameAr: matched?.nameAr || o.item.merchant.nameAr,
+        fallbackRate: matched ? resolveEffectiveMerchantCommission(matched, platformSettings) : commissionRate,
+      };
+    };
+
+    const grouped = new Map<
+      string,
+      {
+        merchantId: string;
+        merchantName: string;
+        merchantNameAr: string;
+        completedOrdersCount: number;
+        totalSalesFils: number;
+        grossCommissionFils: number;
+        pointsDiscountFils: number;
+        fallbackRate: number;
+      }
+    >();
+
+    // Seed selected merchant or all partner stores that have an invoice record for this month
+    for (const store of partnerStores) {
+      const hasSaved = monthlyInvoices.some(
+        (inv) => inv.month === selectedInvoiceMonth && inv.merchantId === store.id
+      );
+      if (selectedInvoiceMerchantId === store.id || (selectedInvoiceMerchantId === 'all' && hasSaved)) {
+        grouped.set(store.id, {
+          merchantId: store.id,
+          merchantName: store.name,
+          merchantNameAr: store.nameAr,
+          completedOrdersCount: 0,
+          totalSalesFils: 0,
+          grossCommissionFils: 0,
+          pointsDiscountFils: 0,
+          fallbackRate: resolveEffectiveMerchantCommission(store, platformSettings),
+        });
+      }
+    }
+
+    for (const o of monthCompletedOrders) {
+      const m = resolveMerchantForOrder(o);
+      if (selectedInvoiceMerchantId !== 'all' && m.id !== selectedInvoiceMerchantId) continue;
+      const existing = grouped.get(m.id) || {
+        merchantId: m.id,
+        merchantName: m.name,
+        merchantNameAr: m.nameAr,
+        completedOrdersCount: 0,
+        totalSalesFils: 0,
+        grossCommissionFils: 0,
+        pointsDiscountFils: 0,
+        fallbackRate: m.fallbackRate,
+      };
+      existing.completedOrdersCount += 1;
+      existing.totalSalesFils += getOrderSalesFils(o);
+      existing.grossCommissionFils += getOrderCommissionFils(o);
+      existing.pointsDiscountFils += getOrderPointsDiscountFils(o);
+      grouped.set(m.id, existing);
+    }
+
+    return Array.from(grouped.values())
+      .map((entry) => {
+        const finalAmountDueFils = entry.grossCommissionFils - entry.pointsDiscountFils;
+        const effectiveRate =
+          entry.totalSalesFils > 0
+            ? Number(((entry.grossCommissionFils / entry.totalSalesFils) * 100).toFixed(2))
+            : entry.fallbackRate;
+        const invoiceKey = `${selectedInvoiceMonth}__${entry.merchantId}`;
+        const savedInvoice = monthlyInvoices.find(
+          (inv) => inv.id === invoiceKey || (inv.month === selectedInvoiceMonth && inv.merchantId === entry.merchantId)
+        );
+        return {
+          ...entry,
+          invoiceKey,
+          commissionRatePercent: effectiveRate,
+          finalAmountDueFils,
+          vatNote: isArabic
+            ? 'الأسعار تشمل ضريبة القيمة المضافة 5% في الإمارات'
+            : 'UAE 5% VAT included in listed prices',
+          savedInvoice,
+        };
+      })
+      .sort((a, b) => b.totalSalesFils - a.totalSalesFils);
+  })();
+
+  const monthlyInvoiceTotals = monthlyInvoiceRows.reduce(
+    (acc, r) => {
+      acc.completedOrdersCount += r.completedOrdersCount;
+      acc.totalSalesFils += r.totalSalesFils;
+      acc.grossCommissionFils += r.grossCommissionFils;
+      acc.pointsDiscountFils += r.pointsDiscountFils;
+      acc.finalAmountDueFils += r.finalAmountDueFils;
+      return acc;
+    },
+    {
+      completedOrdersCount: 0,
+      totalSalesFils: 0,
+      grossCommissionFils: 0,
+      pointsDiscountFils: 0,
+      finalAmountDueFils: 0,
+    }
+  );
+
+  const getInvoiceDraftForRow = (row: (typeof monthlyInvoiceRows)[number]) => {
+    const existingDraft = invoiceDrafts[row.invoiceKey];
+    if (existingDraft) return existingDraft;
+    const saved = row.savedInvoice;
+    const savedDate =
+      saved?.status === 'paid'
+        ? saved.paidAt?.slice(0, 10) || saved.invoicedAt?.slice(0, 10) || new Date().toISOString().slice(0, 10)
+        : saved?.invoicedAt?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+    return {
+      status: (saved?.status || 'pending') as MonthlyInvoiceStatus,
+      date: savedDate,
+      note: saved?.note || '',
+    };
+  };
+
+  const handleSaveMonthlyInvoiceRow = async (row: (typeof monthlyInvoiceRows)[number]) => {
+    const draft = getInvoiceDraftForRow(row);
+    const todayDate = draft.date || new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const record: MonthlyInvoiceRecord = {
+      id: row.invoiceKey,
+      month: selectedInvoiceMonth,
+      merchantId: row.merchantId,
+      merchantName: row.merchantName,
+      merchantNameAr: row.merchantNameAr,
+      ordersCount: row.completedOrdersCount,
+      grossSalesFils: row.totalSalesFils,
+      commissionRatePercent: row.commissionRatePercent,
+      grossCommissionFils: row.grossCommissionFils,
+      pointsDiscountFils: row.pointsDiscountFils,
+      netAmountDueFils: row.finalAmountDueFils,
+      vatNote: 'UAE 5% VAT included in listed prices',
+      status: draft.status,
+      invoicedAt:
+        draft.status === 'invoiced' || draft.status === 'paid'
+          ? row.savedInvoice?.invoicedAt || todayDate
+          : undefined,
+      paidAt: draft.status === 'paid' ? todayDate : undefined,
+      note: draft.note.trim(),
+      createdAt: row.savedInvoice?.createdAt || nowIso,
+      updatedAt: nowIso,
+      updatedBy: adminActorIdentifier,
+    };
+
+    setSavingInvoiceKey(row.invoiceKey);
+    try {
+      const ok = onSaveMonthlyInvoice ? await onSaveMonthlyInvoice(record) : false;
+      setInvoiceToast(
+        ok
+          ? isArabic
+            ? `✓ تم حفظ حالة الفاتورة الشهرية لمتجر "${row.merchantNameAr}" (${draft.status}).`
+            : `✓ Saved monthly invoice status for "${row.merchantName}" (${draft.status}).`
+          : isArabic
+            ? 'تعذر حفظ الفاتورة — تأكدي من صلاحية حساب الإدارة.'
+            : 'Could not save invoice record — verify admin permissions.'
+      );
+      setTimeout(() => setInvoiceToast(null), 4000);
+    } finally {
+      setSavingInvoiceKey(null);
+    }
+  };
+
+  const handleExportMonthlyInvoiceCSV = () => {
+    const escapeCsvCell = (val: unknown): string => {
+      const raw = String(val ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Month',
+      'Restaurant Name',
+      'Completed Orders',
+      'Total Sales (AED)',
+      'Commission Rate (%)',
+      'Gross Commission (AED)',
+      'Points Discount (Fils)',
+      'Points Discount (AED)',
+      'VAT Note',
+      'Final Amount Due to Flaster (AED)',
+      'Invoice Status',
+      'Status Date',
+      'Note',
+    ];
+    const rows = monthlyInvoiceRows.map((row) => {
+      const draft = getInvoiceDraftForRow(row);
+      return [
+        selectedInvoiceMonth,
+        row.merchantName,
+        row.completedOrdersCount,
+        filsToAed(row.totalSalesFils).toFixed(2),
+        row.commissionRatePercent,
+        filsToAed(row.grossCommissionFils).toFixed(2),
+        row.pointsDiscountFils,
+        filsToAed(row.pointsDiscountFils).toFixed(2),
+        'UAE 5% VAT included in listed prices',
+        filsToAed(row.finalAmountDueFils).toFixed(2),
+        draft.status,
+        draft.status === 'pending' ? '' : draft.date,
+        draft.note,
+      ];
+    });
+    const csvString =
+      '\uFEFF' + [headers, ...rows].map((r) => r.map(escapeCsvCell).join(',')).join('\r\n');
+    const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `Flaster_Monthly_Invoice_${selectedInvoiceMonth}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Export Orders CSV for Accounting with robust Blob & UTF-8 BOM formatting (includes pointsDiscountFils)
   const handleExportAccountingCSV = () => {
     const headers = [
       'Sequential Invoice No',
-      'Order Code',
+      '6-Digit Pickup Code',
       'Created At (ISO)',
       'Customer Name',
       'Customer Phone',
@@ -883,37 +1238,47 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       'Item',
       'Quantity',
       'Payment Method',
-      'Total (Fils)',
-      'Total (AED)',
+      'Completed Sales (Fils)',
+      'Completed Sales (AED)',
+      'Points Discount (Fils)',
+      'Points Discount (AED)',
       'Included 5% VAT (Fils)',
       'Included 5% VAT (AED)',
       'Commission Rate (%)',
-      'Platform Commission (AED)',
+      'Gross Commission (AED)',
+      'Net Commission Due to Flaster (AED)',
       'Status'
     ];
     const rows = orders.map((o, idx) => {
-      const totalFils = o.totalFils ?? aedToFils(o.totalAed);
-      const vatFils = o.vatFils ?? calculateIncludedVatFils(totalFils);
+      const salesFils = getOrderSalesFils(o);
+      const ptsFils = getOrderPointsDiscountFils(o);
+      const vatFils = o.vatFils ?? calculateIncludedVatFils(salesFils);
       const rate = getOrderCommissionRate(o);
       const commAed = getOrderCommissionAmount(o);
+      const netDueAed = isCompletedOrder(o) ? filsToAed(getOrderNetCommissionDueFils(o)) : 0;
       const invNo = o.invoiceNumber || o.receiptNumber || formatSequentialInvoiceNumber(1001 + idx);
+      const displayCode = o.pickupCode || o.code;
+      const stage = normalizeOrderStage(o);
       return [
         `"${invNo}"`,
-        `"${o.code}"`,
+        `"${displayCode}"`,
         `"${o.createdAt}"`,
         `"${(o.customerName || 'Customer').replace(/"/g, '""')}"`,
         `"${o.customerPhone || ''}"`,
         `"${o.item.merchant.name.replace(/"/g, '""')}"`,
         `"${o.item.title.en.replace(/"/g, '""')}"`,
         o.quantity,
-        `"${o.paymentMethod || 'electronic'}"`,
-        totalFils,
-        filsToAed(totalFils).toFixed(2),
+        `"Pay at Restaurant"`,
+        salesFils,
+        filsToAed(salesFils).toFixed(2),
+        ptsFils,
+        filsToAed(ptsFils).toFixed(2),
         vatFils,
         filsToAed(vatFils).toFixed(2),
         rate,
-        commAed.toFixed(2),
-        `"${o.workflowStatus || o.status}"`
+        isCompletedOrder(o) ? commAed.toFixed(2) : '0.00',
+        netDueAed.toFixed(2),
+        `"${stage}"`
       ].join(',');
     });
     const csvString = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
@@ -1609,8 +1974,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 } catch {
                   setAuthError(
                     isArabic
-                      ? 'تعذر تسجيل الدخول عبر Google. يمكنك استخدام رمز الطوارئ الاحتياطي أدناه إن كان مضبوطاً.'
-                      : 'Google sign-in cancelled.'
+                      ? 'تعذر تسجيل الدخول عبر Google. يرجى المحاولة مرة أخرى بحساب المشرف المعتمد.'
+                      : 'Google sign-in was cancelled or failed. Please sign in with an authorized admin Google account.'
                   );
                 } finally {
                   setIsSigningIn(false);
@@ -1631,71 +1996,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
             </button>
           </div>
 
-          {/* Secondary Fallback: PORTAL_ACCESS_PIN for Admin only */}
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!adminPinInput.trim() || isVerifyingPin) return;
-              setIsVerifyingPin(true);
-              setAuthError(null);
-              try {
-                const res = await fetch('/api/auth/verify-portal-pin', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ pin: adminPinInput.trim(), portalType: 'admin' }),
-                });
-                const data = (await res.json().catch(() => ({}))) as {
-                  success?: boolean;
-                  portalToken?: string;
-                  error?: string;
-                };
-                if (res.ok && data.success && data.portalToken) {
-                  setPortalSessionToken(data.portalToken);
-                  setAdminPinVerified(true);
-                  setAdminPinInput('');
-                  setAuthError(null);
-                } else {
-                  setAuthError(
-                    data.error ||
-                      (isArabic
-                        ? 'الرمز السري غير صحيح. يرجى التأكد والمحاولة مرة أخرى.'
-                        : 'Incorrect secret passcode. Please try again.')
-                  );
-                }
-              } catch {
-                setAuthError(
-                  isArabic
-                    ? 'تعذر التحقق من الرمز السري على الخادم.'
-                    : 'Failed to verify passcode on server.'
-                );
-              } finally {
-                setIsVerifyingPin(false);
-              }
-            }}
-            className="p-4 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] space-y-2.5"
-          >
-            <label className="block font-bold text-[#57534E] text-[11px]">
-              {isArabic
-                ? 'أو الدخول برمز طوارئ المشرف (PORTAL_ACCESS_PIN للأدمن فقط):'
-                : 'Or Enter Emergency Admin PIN (PORTAL_ACCESS_PIN):'}
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                value={adminPinInput}
-                onChange={(e) => setAdminPinInput(e.target.value)}
-                placeholder="••••••••"
-                className="flex-1 h-10 px-3 rounded-xl bg-white border border-[#EAE4DC] font-metric text-sm focus:outline-none focus:border-[#DC2626]"
-              />
-              <button
-                type="submit"
-                disabled={isVerifyingPin}
-                className="px-4 h-10 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-sm"
-              >
-                {isVerifyingPin ? '...' : isArabic ? 'تحقق' : 'Unlock'}
-              </button>
-            </div>
-          </form>
 
           <button
             type="button"
@@ -1769,40 +2069,51 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
         </div>
       )}
 
-      {/* 5 KPI Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 font-metric">
+      {/* 6 KPI Metric Cards (Completed Orders Commission Receivable vs Collected) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 font-metric print:hidden">
         
-        {/* Gross Platform Sales */}
+        {/* Completed Platform Sales */}
         <div className="bg-[#FFFDF9] rounded-xl p-5 border border-[#EAE4DC] shadow-xs space-y-1">
           <div className="flex items-center justify-between text-xs text-[#78716C]">
-            <span>{isArabic ? 'إجمالي المبيعات (GMV)' : 'Gross Sales'}</span>
+            <span>{isArabic ? 'المبيعات المكتملة' : 'Completed Sales'}</span>
             <DollarSign className="w-4 h-4 text-[#059669]" />
           </div>
           <div className="text-2xl font-black text-[#1C1917]">
             {totalGrossSales.toFixed(2)} <span className="text-xs font-semibold text-[#78716C]">{t.currency}</span>
           </div>
           <p className="text-[11px] text-[#059669] font-semibold">
-            {orders.length} {isArabic ? 'إجمالي الطلبات المسجلة' : 'total orders'}
+            {completedOrders.length} {isArabic ? 'طلب مكتمل (دفع عند المطعم)' : 'completed (Pay at Restaurant)'}
           </p>
         </div>
 
-        {/* Net Platform Commission with Interactive Adjuster */}
-        <div className="bg-[#FEF9EE] rounded-xl p-5 border border-amber-300 shadow-xs space-y-2">
+        {/* Commission Receivable (Completed Orders Only, Unpaid) */}
+        <div className="bg-[#FEF9EE] rounded-xl p-5 border border-amber-300 shadow-xs space-y-1.5">
           <div className="flex items-center justify-between text-xs text-amber-950 font-bold">
-            <span>{isArabic ? `أرباح المنصة (${commissionRate}%)` : `Platform Revenue (${commissionRate}%)`}</span>
+            <span>{isArabic ? 'عمولات مستحقة للتحصيل' : 'Commission Receivable'}</span>
             <TrendingUp className="w-4 h-4 text-[#DC2626]" />
           </div>
           <div className="text-2xl font-black text-[#DC2626]">
-            {platformNetCommission.toFixed(2)} <span className="text-xs font-semibold text-amber-900">{t.currency}</span>
+            {commissionReceivableAed.toFixed(2)} <span className="text-xs font-semibold text-amber-900">{t.currency}</span>
           </div>
+          <p className="text-[10.5px] text-amber-950 font-semibold leading-tight">
+            {isArabic
+              ? `من الطلبات المكتملة فقط (افتراضي ${commissionRate}%)`
+              : `Completed orders only (default ${commissionRate}%)`}
+          </p>
+        </div>
 
-          {/* Locked general platform commission display */}
-          <div className="pt-1.5 border-t border-amber-200/80 flex items-center justify-between text-[11px]">
-            <span className="text-amber-950 font-bold">{isArabic ? 'العمولة العامة الثابتة:' : 'Locked Default Rate:'}</span>
-            <span className="font-extrabold text-[#DC2626] font-metric px-2.5 py-0.5 rounded bg-white border border-amber-300 text-xs shadow-xs">
-              {commissionRate}% (Fixed)
-            </span>
+        {/* Commission Collected (Paid Monthly Invoices) */}
+        <div className="bg-emerald-50/70 rounded-xl p-5 border border-emerald-300 shadow-xs space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-emerald-950 font-bold">
+            <span>{isArabic ? 'عمولات تم تحصيلها' : 'Commission Collected'}</span>
+            <CheckCircle2 className="w-4 h-4 text-[#059669]" />
           </div>
+          <div className="text-2xl font-black text-[#059669]">
+            {commissionCollectedAed.toFixed(2)} <span className="text-xs font-semibold text-emerald-800">{t.currency}</span>
+          </div>
+          <p className="text-[10.5px] text-emerald-800 font-semibold">
+            {paidInvoicesCount} {isArabic ? 'فاتورة شهرية مدفوعة' : 'paid monthly invoices'}
+          </p>
         </div>
 
         {/* Active & Completed Orders */}
@@ -1815,7 +2126,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
             {completedOrders.length} <span className="text-xs font-normal text-[#78716C]">/ {orders.length}</span>
           </div>
           <p className="text-[11px] text-[#78716C]">
-            {activeOrders.length} {isArabic ? 'طلب قيد التجهيز الآن' : 'in progress'}
+            {activeOrders.length} {isArabic ? 'طلب نشط الآن' : 'active now'}
           </p>
         </div>
 
@@ -1850,9 +2161,10 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#EAE4DC] pb-3">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#EAE4DC] pb-3 print:hidden">
         {[
           { id: 'orders', label: isArabic ? 'سجل المبيعات والطلبات اللحظي' : 'Live Orders Stream', icon: ShoppingBag, count: orders.length },
+          { id: 'invoices', label: isArabic ? 'تقرير الفواتير الشهرية' : 'Monthly Invoice Report', icon: FileText, count: monthlyInvoiceRows.length },
           { id: 'merchants', label: isArabic ? 'المطاعم والمتاجر الشريكة' : 'Partner Merchants', icon: Store, count: partnerStores.length },
           { id: 'users', label: isArabic ? 'المستخدمين ومحفظة النقاط' : 'Users & Loyalty Wallet', icon: Users, count: registeredUsers.length },
           { id: 'crm', label: isArabic ? 'تحليلات وسلوك العملاء (CRM)' : 'CRM & Behavior Analytics', icon: Users, count: 5 },
@@ -1864,7 +2176,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id as 'orders' | 'merchants' | 'users' | 'settings' | 'crm')}
+              onClick={() => setActiveTab(tab.id as 'orders' | 'invoices' | 'merchants' | 'users' | 'settings' | 'crm')}
               className={`px-4 py-2.5 rounded-xl font-headline font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
                 isActive
                   ? 'bg-[#DC2626] text-white shadow-md shadow-red-600/20'
@@ -1893,7 +2205,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               <div className="relative w-full">
                 <input
                   type="text"
-                  placeholder={isArabic ? 'بحث برقم الطلب، اسم العميل، أو الوجبة...' : 'Search by code, customer, item...'}
+                  placeholder={isArabic ? 'بحث برمز الاستلام، اسم العميل، أو الوجبة...' : 'Search by 6-digit code, customer, item...'}
                   value={orderSearch}
                   onChange={(e) => setOrderSearch(e.target.value)}
                   className="w-full h-9 ps-8 pe-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs text-[#1C1917] focus:outline-none focus:border-[#DC2626]"
@@ -1903,31 +2215,18 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Payment Filter */}
-              <select
-                value={paymentFilter}
-                onChange={(e) => setPaymentFilter(e.target.value as 'all' | 'electronic' | 'cash')}
-                className="h-9 px-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-semibold text-[#1C1917] cursor-pointer"
-              >
-                <option value="all">{isArabic ? 'كافة طرق الدفع' : 'All Payments'}</option>
-                <option value="electronic">{isArabic ? 'دفع إلكتروني (Ziina / بطاقة)' : 'Online Only'}</option>
-                <option value="cash">{isArabic ? 'كاش بالفرع فقط' : 'Cash on Counter'}</option>
-              </select>
-
-              {/* Status Filter */}
+              {/* Status Filter — simplified 5 stages */}
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
                 className="h-9 px-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-semibold text-[#1C1917] cursor-pointer"
               >
                 <option value="all">{isArabic ? 'كافة الحالات' : 'All Statuses'}</option>
-                <option value="placed">{isArabic ? 'مرسل (Placed)' : 'Placed'}</option>
+                <option value="placed">{isArabic ? 'تم الطلب (Placed)' : 'Placed'}</option>
                 <option value="accepted">{isArabic ? 'مقبول (Accepted)' : 'Accepted'}</option>
-                <option value="preparing">{isArabic ? 'قيد التجهيز' : 'Preparing'}</option>
-                <option value="ready">{isArabic ? 'جاهز للاستلام' : 'Ready'}</option>
-                <option value="picked_up">{isArabic ? 'تم الاستلام' : 'Picked Up'}</option>
-                <option value="completed">{isArabic ? 'مكتمل' : 'Completed'}</option>
-                <option value="cancelled">{isArabic ? 'ملغي' : 'Cancelled'}</option>
+                <option value="ready">{isArabic ? 'جاهز للاستلام (Ready)' : 'Ready'}</option>
+                <option value="completed">{isArabic ? 'مكتمل (Completed)' : 'Completed'}</option>
+                <option value="cancelled">{isArabic ? 'ملغي (Cancelled)' : 'Cancelled'}</option>
               </select>
 
               <button
@@ -1947,13 +2246,12 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               <table className="w-full text-xs text-start">
                 <thead className="bg-[#FAF7F2] border-b border-[#EAE4DC] text-[#78716C] font-bold uppercase text-[10px]">
                   <tr>
-                    <th className="px-4 py-3">{isArabic ? 'رقم الطلب' : 'Code'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'رمز الاستلام' : 'Pickup Code'}</th>
                     <th className="px-4 py-3">{isArabic ? 'الوقت' : 'Time'}</th>
                     <th className="px-4 py-3">{isArabic ? 'العميل' : 'Customer'}</th>
                     <th className="px-4 py-3">{isArabic ? 'الوجبة والمطعم' : 'Item & Store'}</th>
-                    <th className="px-4 py-3">{isArabic ? 'طريقة الاستلام' : 'Fulfillment'}</th>
-                    <th className="px-4 py-3">{isArabic ? 'الدفع' : 'Payment'}</th>
-                    <th className="px-4 py-3 text-end">{isArabic ? 'المبلغ الإجمالي' : 'Gross Total'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'الدفع والاستلام' : 'Payment & Pickup'}</th>
+                    <th className="px-4 py-3 text-end">{isArabic ? 'المبلغ الإجمالي' : 'Total'}</th>
                     <th className="px-4 py-3 text-end">{isArabic ? 'عمولة المنصة' : 'Commission'}</th>
                     <th className="px-4 py-3 text-center">{isArabic ? 'الحالة' : 'Status'}</th>
                     <th className="px-4 py-3 text-center">{isArabic ? 'الإجراءات' : 'Actions'}</th>
@@ -1962,21 +2260,21 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 <tbody className="divide-y divide-[#EAE4DC] font-metric">
                   {filteredOrders.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="text-center py-8 text-stone-400">
+                      <td colSpan={9} className="text-center py-8 text-stone-400">
                         {isArabic ? 'لا توجد طلبات مطابقة للفلتر المحدد' : 'No orders match the filters'}
                       </td>
                     </tr>
                   ) : (
                     filteredOrders.map((order) => {
-                      const comm = getOrderCommissionAmount(order).toFixed(2);
+                      const stage = normalizeOrderStage(order);
+                      const comm = stage === 'completed' ? getOrderCommissionAmount(order).toFixed(2) : '0.00';
                       const storeRate = getOrderCommissionRate(order);
-                      const isCash = order.paymentMethod === 'pickup_cash';
-                      const currentStatus = order.workflowStatus || order.status;
-                      const canRefund = currentStatus === 'placed' || currentStatus === 'new';
+                      const canCancel = stage === 'placed';
+                      const displayCode = order.pickupCode || order.code;
 
                       return (
                         <tr key={order.id} className="hover:bg-[#FAF7F2] transition-colors">
-                          <td className="px-4 py-3 font-bold text-[#1C1917]">{order.code}</td>
+                          <td className="px-4 py-3 font-bold text-[#1C1917]">#{displayCode}</td>
                           <td className="px-4 py-3 text-[#78716C] font-sans">
                             {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </td>
@@ -1991,35 +2289,32 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                             <span className="text-[10px] text-[#78716C]">{isArabic ? order.item.merchant.nameAr : order.item.merchant.name}</span>
                           </td>
                           <td className="px-4 py-3 font-sans">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-900">
-                              {isArabic ? 'استلام شخصي' : 'Self-Pickup'}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                              isCash ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'
-                            }`}>
-                              {isCash ? (isArabic ? 'كاش بالفرع' : 'Cash') : (isArabic ? 'إلكتروني (Ziina)' : 'Online')}
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900">
+                              {isArabic ? 'الدفع عند المطعم' : 'Pay at Restaurant'}
                             </span>
                           </td>
                           <td className="px-4 py-3 text-end font-bold text-[#1C1917]">
                             <div>{order.totalAed.toFixed(2)} AED</div>
                           </td>
                           <td className="px-4 py-3 text-end font-bold text-[#059669]">
-                            <div>+{comm} AED</div>
-                            <span className="text-[10px] text-[#78716C] font-normal">({storeRate}%)</span>
+                            <div>{stage === 'completed' ? `+${comm} AED` : '—'}</div>
+                            <span className="text-[10px] text-[#78716C] font-normal">
+                              {stage === 'completed' ? `(${storeRate}%)` : isArabic ? 'عند الاكتمال' : 'on completion'}
+                            </span>
                           </td>
                           <td className="px-4 py-3 text-center">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              currentStatus === 'ready'
+                              stage === 'ready'
                                 ? 'bg-amber-100 text-amber-900'
-                                : currentStatus === 'preparing' || currentStatus === 'accepted'
-                                ? 'bg-amber-100 text-amber-800'
-                                : currentStatus === 'collected' || currentStatus === 'delivered' || currentStatus === 'completed'
+                                : stage === 'accepted'
+                                ? 'bg-blue-100 text-blue-900'
+                                : stage === 'completed'
                                 ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-red-100 text-red-800'
+                                : stage === 'cancelled'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-stone-100 text-stone-800'
                             }`}>
-                              {currentStatus.toUpperCase()}
+                              {formatOrderStageLabel(stage)}
                             </span>
                           </td>
                           <td className="px-4 py-3 text-center font-sans">
@@ -2031,11 +2326,11 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                               >
                                 <ReceiptText className="w-3.5 h-3.5" />
                               </button>
-                              {canRefund && onRefundOrder && (
+                              {canCancel && onRefundOrder && (
                                 <button
-                                  onClick={() => onRefundOrder(order.id, 'إلغاء واسترداد إداري قبل التحضير')}
+                                  onClick={() => onRefundOrder(order.id, 'إلغاء إداري قبل قبول المطعم')}
                                   className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
-                                  title={isArabic ? 'استرداد (متاح قبل التحضير فقط)' : 'Refund'}
+                                  title={isArabic ? 'إلغاء الطلب (قبل قبول المطعم فقط)' : 'Cancel Order'}
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
                                 </button>
@@ -2051,6 +2346,352 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
             </div>
           </div>
 
+        </div>
+      )}
+
+      {/* TAB 1.5: Monthly Invoice Report (Completed Orders Only + Invoiced/Paid Tracking + CSV + Printable Summary) */}
+      {activeTab === 'invoices' && (
+        <div className="space-y-5 animate-in fade-in">
+          <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#EAE4DC] shadow-xs space-y-4 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-headline font-extrabold text-base text-[#1C1917] flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-[#DC2626]" />
+                  <span>{isArabic ? 'تقرير الفواتير الشهرية للمطاعم (الطلبات المكتملة فقط)' : 'Monthly Invoice Report (Completed Orders Only)'}</span>
+                </h3>
+                <p className="text-xs text-[#78716C] mt-0.5">
+                  {isArabic
+                    ? 'اختاري الشهر والمطعم لمراجعة العمولات المستحقة من الطلبات المكتملة، تسجيل حالة الفاتورة (تم إصدار فاتورة / مدفوعة) بالتاريخ والملاحظة، وتصدير CSV أو ملخص قابل للطباعة.'
+                    : 'Choose a month and restaurant to calculate commission strictly from Completed orders, mark monthly invoices as Invoiced or Paid with date & note, and export CSV or print a summary.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedInvoiceMonth}
+                  onChange={(e) => setSelectedInvoiceMonth(e.target.value)}
+                  className="h-9 px-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-metric font-bold text-[#1C1917] cursor-pointer"
+                  aria-label={isArabic ? 'اختر الشهر' : 'Select Month'}
+                >
+                  {availableInvoiceMonths.map((ym) => (
+                    <option key={ym} value={ym}>
+                      {ym}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedInvoiceMerchantId}
+                  onChange={(e) => setSelectedInvoiceMerchantId(e.target.value)}
+                  className="h-9 px-3 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-semibold text-[#1C1917] cursor-pointer"
+                  aria-label={isArabic ? 'اختر المطعم' : 'Select Restaurant'}
+                >
+                  <option value="all">{isArabic ? 'جميع المطاعم' : 'All Restaurants'}</option>
+                  {partnerStores.map((store) => (
+                    <option key={store.id} value={store.id}>
+                      {isArabic ? store.nameAr : store.name}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={handleExportMonthlyInvoiceCSV}
+                  className="h-9 px-3.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isArabic ? 'تصدير CSV' : 'Export CSV'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowPrintableInvoiceSummary(true)}
+                  className="h-9 px-3.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{isArabic ? 'صفحة ملخص للطباعة' : 'Printable Summary'}</span>
+                </button>
+              </div>
+            </div>
+
+            {invoiceToast && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-bold flex items-center justify-between">
+                <span>{invoiceToast}</span>
+                <button type="button" onClick={() => setInvoiceToast(null)} className="font-bold cursor-pointer">
+                  ✕
+                </button>
+              </div>
+            )}
+
+            {/* Selected Month Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 font-metric text-xs">
+              <div className="p-3 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC]">
+                <span className="text-[10px] text-[#78716C] block font-sans">{isArabic ? 'الطلبات المكتملة' : 'Completed Orders'}</span>
+                <strong className="text-base font-black text-[#1C1917]">{monthlyInvoiceTotals.completedOrdersCount}</strong>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC]">
+                <span className="text-[10px] text-[#78716C] block font-sans">{isArabic ? 'إجمالي المبيعات' : 'Total Sales'}</span>
+                <strong className="text-base font-black text-[#1C1917]">{filsToAed(monthlyInvoiceTotals.totalSalesFils).toFixed(2)} AED</strong>
+              </div>
+              <div className="p-3 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC]">
+                <span className="text-[10px] text-[#78716C] block font-sans">{isArabic ? 'إجمالي العمولة' : 'Gross Commission'}</span>
+                <strong className="text-base font-black text-[#1C1917]">{filsToAed(monthlyInvoiceTotals.grossCommissionFils).toFixed(2)} AED</strong>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                <span className="text-[10px] text-amber-900 block font-sans">{isArabic ? 'خصم نقاط الولاء' : 'Points Adjustment'}</span>
+                <strong className="text-base font-black text-amber-800">-{filsToAed(monthlyInvoiceTotals.pointsDiscountFils).toFixed(2)} AED</strong>
+              </div>
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200">
+                <span className="text-[10px] text-red-900 block font-sans">{isArabic ? 'الصافي المستحق لفلاستر' : 'Net Due to Flaster'}</span>
+                <strong className="text-base font-black text-[#DC2626]">{filsToAed(monthlyInvoiceTotals.finalAmountDueFils).toFixed(2)} AED</strong>
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Restaurant Monthly Invoice Table */}
+          <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] overflow-hidden shadow-xs print:hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-start">
+                <thead className="bg-[#FAF7F2] border-b border-[#EAE4DC] text-[#78716C] font-bold uppercase text-[10px]">
+                  <tr>
+                    <th className="px-3.5 py-3">{isArabic ? 'المطعم' : 'Restaurant'}</th>
+                    <th className="px-3.5 py-3 text-center">{isArabic ? 'طلبات مكتملة' : 'Orders'}</th>
+                    <th className="px-3.5 py-3 text-end">{isArabic ? 'إجمالي المبيعات' : 'Total Sales'}</th>
+                    <th className="px-3.5 py-3 text-end">{isArabic ? 'النسبة' : 'Rate'}</th>
+                    <th className="px-3.5 py-3 text-end">{isArabic ? 'العمولة' : 'Commission'}</th>
+                    <th className="px-3.5 py-3 text-end">{isArabic ? 'تسوية النقاط' : 'Points Adj.'}</th>
+                    <th className="px-3.5 py-3">{isArabic ? 'ملاحظة الضريبة' : 'VAT Note'}</th>
+                    <th className="px-3.5 py-3 text-end">{isArabic ? 'المبلغ المستحق لفلاستر' : 'Final Due to Flaster'}</th>
+                    <th className="px-3.5 py-3">{isArabic ? 'الحالة / التاريخ / ملاحظة' : 'Status / Date / Note'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EAE4DC] font-metric">
+                  {monthlyInvoiceRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-10 text-center text-[#78716C] font-sans">
+                        {isArabic
+                          ? `لا توجد طلبات مكتملة في شهر ${selectedInvoiceMonth}.`
+                          : `No completed orders recorded for ${selectedInvoiceMonth}.`}
+                      </td>
+                    </tr>
+                  ) : (
+                    monthlyInvoiceRows.map((row) => {
+                      const draft = getInvoiceDraftForRow(row);
+                      const isSaving = savingInvoiceKey === row.invoiceKey;
+                      const finalAed = filsToAed(row.finalAmountDueFils);
+                      return (
+                        <tr key={row.invoiceKey} className="hover:bg-[#FAF7F2]/80 align-top">
+                          <td className="px-3.5 py-3 font-sans">
+                            <div className="font-bold text-[#1C1917]">
+                              {isArabic ? row.merchantNameAr : row.merchantName}
+                            </div>
+                            <div className="text-[10px] text-[#78716C]">{selectedInvoiceMonth}</div>
+                          </td>
+                          <td className="px-3.5 py-3 text-center font-bold text-[#1C1917]">
+                            {row.completedOrdersCount}
+                          </td>
+                          <td className="px-3.5 py-3 text-end font-semibold text-[#1C1917]">
+                            {filsToAed(row.totalSalesFils).toFixed(2)} AED
+                          </td>
+                          <td className="px-3.5 py-3 text-end text-[#57534E]">
+                            {row.commissionRatePercent}%
+                          </td>
+                          <td className="px-3.5 py-3 text-end font-semibold text-[#1C1917]">
+                            {filsToAed(row.grossCommissionFils).toFixed(2)} AED
+                          </td>
+                          <td className="px-3.5 py-3 text-end font-semibold text-amber-800">
+                            {row.pointsDiscountFils > 0
+                              ? `-${filsToAed(row.pointsDiscountFils).toFixed(2)} AED`
+                              : '0.00 AED'}
+                          </td>
+                          <td className="px-3.5 py-3 font-sans text-[10.5px] text-[#78716C] max-w-[160px]">
+                            {row.vatNote}
+                          </td>
+                          <td className="px-3.5 py-3 text-end font-extrabold">
+                            {finalAed >= 0 ? (
+                              <span className="text-[#DC2626]">{finalAed.toFixed(2)} AED</span>
+                            ) : (
+                              <span className="text-[#059669]">
+                                {isArabic
+                                  ? `رصيد للمطعم: +${Math.abs(finalAed).toFixed(2)} د.إ`
+                                  : `Credit to store: +${Math.abs(finalAed).toFixed(2)} AED`}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-3 font-sans min-w-[260px]">
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  value={draft.status}
+                                  onChange={(e) =>
+                                    setInvoiceDrafts((prev) => ({
+                                      ...prev,
+                                      [row.invoiceKey]: {
+                                        ...draft,
+                                        status: e.target.value as MonthlyInvoiceStatus,
+                                      },
+                                    }))
+                                  }
+                                  className={`h-8 px-2 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                                    draft.status === 'paid'
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                      : draft.status === 'invoiced'
+                                        ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                        : 'bg-white border-[#EAE4DC] text-[#57534E]'
+                                  }`}
+                                >
+                                  <option value="pending">{isArabic ? 'غير مفوترة' : 'Pending'}</option>
+                                  <option value="invoiced">{isArabic ? 'تم إصدار فاتورة' : 'Invoiced'}</option>
+                                  <option value="paid">{isArabic ? 'مدفوعة ✓' : 'Paid ✓'}</option>
+                                </select>
+                                <input
+                                  type="date"
+                                  value={draft.date}
+                                  onChange={(e) =>
+                                    setInvoiceDrafts((prev) => ({
+                                      ...prev,
+                                      [row.invoiceKey]: { ...draft, date: e.target.value },
+                                    }))
+                                  }
+                                  className="h-8 px-2 rounded-lg bg-white border border-[#EAE4DC] text-[11px] font-metric text-[#1C1917]"
+                                />
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  placeholder={isArabic ? 'ملاحظة (رقم الحوالة / الفاتورة...)' : 'Note (transfer ref, invoice #...)'}
+                                  value={draft.note}
+                                  onChange={(e) =>
+                                    setInvoiceDrafts((prev) => ({
+                                      ...prev,
+                                      [row.invoiceKey]: { ...draft, note: e.target.value },
+                                    }))
+                                  }
+                                  className="h-8 flex-1 px-2.5 rounded-lg bg-white border border-[#EAE4DC] text-[11px] text-[#1C1917]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isSaving}
+                                  onClick={() => void handleSaveMonthlyInvoiceRow(row)}
+                                  className="h-8 px-3 rounded-lg bg-[#9E1B28] hover:bg-[#7F141F] text-white font-bold text-[11px] cursor-pointer disabled:opacity-50 shrink-0"
+                                >
+                                  {isSaving ? '...' : isArabic ? 'حفظ' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Inline Printable Summary Modal (uses window.print(), never window.open) */}
+          {showPrintableInvoiceSummary && (
+            <div className="fixed inset-0 z-50 bg-stone-900/70 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto print:static print:inset-auto print:bg-white print:p-0">
+              <div className="bg-white rounded-2xl max-w-4xl w-full p-6 sm:p-8 shadow-2xl space-y-6 border border-[#EAE4DC] print:shadow-none print:border-0 print:max-w-none print:rounded-none">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EAE4DC] pb-4">
+                  <div className="space-y-1">
+                    <h2 className="font-headline font-black text-xl text-[#1C1917]">
+                      {isArabic ? 'ملخص الفواتير الشهرية — فلاستر' : 'Flaster — Monthly Commission Invoice Summary'}
+                    </h2>
+                    <p className="text-xs text-[#57534E]">
+                      {isArabic
+                        ? `الفترة: ${selectedInvoiceMonth} • يشمل الطلبات المكتملة فقط (الدفع عند المطعم)`
+                        : `Period: ${selectedInvoiceMonth} • Completed Orders Only (Pay at Restaurant)`}
+                    </p>
+                    <p className="text-[11px] text-[#78716C]">
+                      {isArabic
+                        ? 'ملاحظة ضريبة القيمة المضافة: جميع أسعار الوجبات المعروضة تشمل ضريبة القيمة المضافة 5% في دولة الإمارات.'
+                        : 'VAT Note: UAE 5% VAT is included in all listed meal prices.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 print:hidden">
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="px-4 py-2 rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>{isArabic ? 'طباعة / حفظ PDF' : 'Print / Save PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPrintableInvoiceSummary(false)}
+                      className="px-3.5 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-[#1C1917] font-bold text-xs cursor-pointer"
+                    >
+                      {isArabic ? 'إغلاق' : 'Close'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-start border-collapse">
+                    <thead>
+                      <tr className="border-b-2 border-[#1C1917] text-[#1C1917] font-bold">
+                        <th className="py-2 pe-3">{isArabic ? 'المطعم' : 'Restaurant'}</th>
+                        <th className="py-2 px-2 text-center">{isArabic ? 'الطلبات' : 'Orders'}</th>
+                        <th className="py-2 px-2 text-end">{isArabic ? 'المبيعات' : 'Sales (AED)'}</th>
+                        <th className="py-2 px-2 text-end">{isArabic ? 'النسبة' : 'Rate'}</th>
+                        <th className="py-2 px-2 text-end">{isArabic ? 'العمولة' : 'Commission'}</th>
+                        <th className="py-2 px-2 text-end">{isArabic ? 'خصم النقاط' : 'Points Adj.'}</th>
+                        <th className="py-2 px-2 text-end">{isArabic ? 'الصافي المستحق' : 'Final Due'}</th>
+                        <th className="py-2 ps-2 text-center">{isArabic ? 'الحالة' : 'Status'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EAE4DC] font-metric">
+                      {monthlyInvoiceRows.map((row) => {
+                        const draft = getInvoiceDraftForRow(row);
+                        return (
+                          <tr key={row.invoiceKey}>
+                            <td className="py-2.5 pe-3 font-sans font-bold text-[#1C1917]">
+                              {isArabic ? row.merchantNameAr : row.merchantName}
+                            </td>
+                            <td className="py-2.5 px-2 text-center">{row.completedOrdersCount}</td>
+                            <td className="py-2.5 px-2 text-end">{filsToAed(row.totalSalesFils).toFixed(2)}</td>
+                            <td className="py-2.5 px-2 text-end">{row.commissionRatePercent}%</td>
+                            <td className="py-2.5 px-2 text-end">{filsToAed(row.grossCommissionFils).toFixed(2)}</td>
+                            <td className="py-2.5 px-2 text-end">-{filsToAed(row.pointsDiscountFils).toFixed(2)}</td>
+                            <td className="py-2.5 px-2 text-end font-extrabold">
+                              {filsToAed(row.finalAmountDueFils).toFixed(2)} AED
+                            </td>
+                            <td className="py-2.5 ps-2 text-center font-sans uppercase text-[10px] font-bold">
+                              {draft.status}
+                              {draft.status !== 'pending' && draft.date ? ` (${draft.date})` : ''}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-[#1C1917] font-metric font-black text-[#1C1917]">
+                        <td className="py-3 pe-3 font-sans">{isArabic ? 'الإجمالي' : 'Total'}</td>
+                        <td className="py-3 px-2 text-center">{monthlyInvoiceTotals.completedOrdersCount}</td>
+                        <td className="py-3 px-2 text-end">{filsToAed(monthlyInvoiceTotals.totalSalesFils).toFixed(2)}</td>
+                        <td className="py-3 px-2 text-end">—</td>
+                        <td className="py-3 px-2 text-end">{filsToAed(monthlyInvoiceTotals.grossCommissionFils).toFixed(2)}</td>
+                        <td className="py-3 px-2 text-end">-{filsToAed(monthlyInvoiceTotals.pointsDiscountFils).toFixed(2)}</td>
+                        <td className="py-3 px-2 text-end text-[#DC2626]">
+                          {filsToAed(monthlyInvoiceTotals.finalAmountDueFils).toFixed(2)} AED
+                        </td>
+                        <td className="py-3 ps-2"></td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+
+                <div className="text-[11px] text-[#78716C] border-t border-[#EAE4DC] pt-3 flex flex-wrap justify-between gap-2">
+                  <span>{platformSettings.businessNameEn || 'Flaster UAE'}</span>
+                  <span>
+                    {isArabic ? 'تاريخ الطباعة:' : 'Generated:'} {new Date().toLocaleDateString()}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2183,6 +2824,23 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={privacyMigrationStatus.running}
+                  onClick={() => void handleRunMerchantPrivacyMigration(false)}
+                  className="px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                  <span>
+                    {privacyMigrationStatus.running
+                      ? isArabic
+                        ? 'جاري فحص الخصوصية...'
+                        : 'Checking Privacy...'
+                      : isArabic
+                        ? 'فحص ونقل البيانات الخاصة'
+                        : 'Verify / Migrate Privacy Split'}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={handlePurgeLegacyMockData}
                   className="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition-all"
                 >
@@ -2202,6 +2860,31 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 </button>
               </div>
             </div>
+
+            {privacyMigrationStatus.scanned !== undefined && !privacyMigrationStatus.running && (
+              <div
+                className={`px-3.5 py-2 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-2 ${
+                  privacyMigrationStatus.error
+                    ? 'bg-red-50 border-red-200 text-red-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  {privacyMigrationStatus.error
+                    ? isArabic
+                      ? `تنبيه نقل البيانات الخاصة: ${privacyMigrationStatus.error}`
+                      : `Privacy migration warning: ${privacyMigrationStatus.error}`
+                    : privacyMigrationStatus.migrated && privacyMigrationStatus.migrated > 0
+                      ? isArabic
+                        ? `تم نقل البيانات الخاصة لـ ${privacyMigrationStatus.migrated} مطعم بأمان إلى merchants_private وحذفها من merchants (إجمالي المفحوص: ${privacyMigrationStatus.scanned}).`
+                        : `Safely migrated private fields for ${privacyMigrationStatus.migrated} restaurant(s) to merchants_private and stripped them from /merchants (scanned: ${privacyMigrationStatus.scanned}).`
+                      : isArabic
+                        ? `حماية بيانات المطاعم مفعّلة ✓ جميع السجلات (${privacyMigrationStatus.scanned}) نظيفة وتُحفظ بياناتها الخاصة في merchants_private فقط.`
+                        : `Merchant privacy active ✓ All ${privacyMigrationStatus.scanned} record(s) are clean — private fields live strictly in /merchants_private.`}
+                </span>
+              </div>
+            )}
 
             {/* Inline Form to Add a New Partner Restaurant */}
             {showAddStoreForm && (
@@ -2622,40 +3305,27 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           {/* Partner Stores Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
             {partnerStores.map((store) => {
-              const storeOrders = orders.filter(
+              const storeCompletedOrders = completedOrders.filter(
                 (o) =>
-                  o.status !== 'cancelled' &&
-                  (o.item.merchant.id === store.id ||
-                    o.item.merchant.name === store.name ||
-                    o.item.merchant.nameAr === store.nameAr ||
-                    o.item.merchant.name.includes(store.name) ||
-                    o.item.merchant.nameAr.includes(store.nameAr))
+                  o.item.merchant.id === store.id ||
+                  o.item.merchant.name === store.name ||
+                  o.item.merchant.nameAr === store.nameAr ||
+                  o.item.merchant.name.includes(store.name) ||
+                  o.item.merchant.nameAr.includes(store.nameAr)
               );
               const storeEffectiveCommission = resolveEffectiveMerchantCommission(store, platformSettings);
-              const storeSales =
-                storeOrders.length > 0
-                  ? storeOrders.reduce((sum, o) => sum + o.totalAed, 0)
-                  : store.totalSalesAed;
-
-              // Strictly preserve each historical order's frozen commission snapshot
-              const storeCommissionAed =
-                storeOrders.length > 0
-                  ? Number(
-                      filsToAed(
-                        storeOrders.reduce((sumFils, o) => {
-                          if (typeof o.platformCommissionFils === 'number') {
-                            return sumFils + o.platformCommissionFils;
-                          }
-                          const subFils =
-                            typeof o.subtotalFils === 'number'
-                              ? o.subtotalFils
-                              : aedToFils(o.totalAed);
-                          return sumFils + Math.round((subFils * getOrderCommissionRate(o)) / 100);
-                        }, 0)
-                      ).toFixed(2)
-                    )
-                  : Number((storeSales * (storeEffectiveCommission / 100)).toFixed(2));
-              const storeNetPayout = Number(Math.max(0, storeSales - storeCommissionAed).toFixed(2));
+              const storeSalesFils = storeCompletedOrders.reduce((sum, o) => sum + getOrderSalesFils(o), 0);
+              const storeSales = filsToAed(storeSalesFils);
+              const storeCommissionFils = storeCompletedOrders.reduce(
+                (sum, o) => sum + getOrderCommissionFils(o),
+                0
+              );
+              const storeNetDueFils = storeCompletedOrders.reduce(
+                (sum, o) => sum + getOrderNetCommissionDueFils(o),
+                0
+              );
+              const storeCommissionAed = filsToAed(storeCommissionFils);
+              const storeNetDueAed = filsToAed(storeNetDueFils);
               const isCustom = storeEffectiveCommission !== commissionRate;
               const storeIsOpen = store.isOpen !== false;
 
@@ -2683,39 +3353,21 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                           {storeIsOpen ? (isArabic ? 'مفتوح' : 'Open') : (isArabic ? 'مغلق' : 'Closed')}
                         </span>
                         <span>•</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePartnerDelivery(store.id, Boolean(store.offersDelivery))}
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-bold text-[10px] border transition-colors cursor-pointer ${
-                            store.offersDelivery
-                              ? 'bg-[#EFF4EC] text-[#4F6345] border-[#6E8462]/40 hover:bg-[#E1EBDB]'
-                              : 'bg-stone-100 text-[#78716C] border-stone-200 hover:bg-stone-200/70'
-                          }`}
-                          title={isArabic ? 'اضغط لتفعيل أو إيقاف توصيل هذا المطعم' : 'Toggle store direct delivery'}
-                        >
-                          <Truck className="w-3 h-3" />
-                          <span>
-                            {store.offersDelivery
-                              ? (isArabic ? 'توصيل متاح' : 'Delivery ON')
-                              : (isArabic ? 'استلام فقط' : 'Pickup Only')}
-                          </span>
-                        </button>
+                        <span className="text-[10px] font-bold text-[#57534E]">
+                          {isArabic ? 'استلام بالفرع' : 'Pickup Only'}
+                        </span>
                       </div>
                     </div>
 
                     <div className="flex items-center gap-1.5">
                       <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        store.subscriptionTier && store.subscriptionTier !== 'custom'
-                          ? 'bg-emerald-100 text-emerald-900 border border-emerald-300 uppercase'
-                          : isCustom 
-                            ? 'bg-amber-100 text-amber-900 border border-amber-300' 
-                            : 'bg-[#FAF7F2] text-[#57534E] border border-[#EAE4DC]'
+                        isCustom 
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300' 
+                          : 'bg-[#FAF7F2] text-[#57534E] border border-[#EAE4DC]'
                       }`}>
-                        {store.subscriptionTier && store.subscriptionTier !== 'custom'
-                          ? store.subscriptionTier
-                          : isCustom
-                            ? (isArabic ? 'عمولة مخصصة' : 'Custom Fee')
-                            : (isArabic ? 'افتراضي' : 'Default')}
+                        {isCustom
+                          ? (isArabic ? 'عمولة مخصصة' : 'Custom Fee')
+                          : (isArabic ? 'افتراضي' : 'Default')}
                       </span>
                       <button
                         type="button"
@@ -2728,47 +3380,12 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* Subscription Tier Selector (Normal / Pro / Max / Custom) */}
-                  <div className="p-3 bg-white rounded-xl border border-[#EAE4DC] space-y-2">
-                    <span className="font-bold text-[11px] text-[#1C1917] block">
-                      {isArabic ? 'باقة اشتراك المتجر:' : 'Merchant Subscription Plan:'}
-                    </span>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {(['normal', 'pro', 'max', 'custom'] as MerchantSubscriptionTier[]).map((tierKey) => {
-                        const activeTier = store.subscriptionTier || 'custom';
-                        const isSelected = activeTier === tierKey;
-                        const planInfo = tierKey !== 'custom' ? platformSettings.subscriptionPlans?.[tierKey] : null;
-                        return (
-                          <button
-                            key={tierKey}
-                            type="button"
-                            onClick={() => void handleUpdateStoreTier(store.id, tierKey)}
-                            className={`py-1.5 px-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#9E1B28] text-white border-[#9E1B28] shadow-xs'
-                                : 'bg-[#FAF7F2] text-[#57534E] border-[#EAE4DC] hover:border-amber-400'
-                            }`}
-                          >
-                            <span className="block uppercase">
-                              {tierKey === 'custom' ? (isArabic ? 'مخصص' : 'Custom') : tierKey}
-                            </span>
-                            {planInfo && (
-                              <span className={`block text-[9px] font-metric ${isSelected ? 'text-amber-200' : 'text-[#78716C]'}`}>
-                                {planInfo.commissionPercent}%
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
                   {/* Interactive Commission Controller (0-100%) */}
                   <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-bold text-xs text-[#1C1917] flex items-center gap-1">
                         <Percent className="w-3.5 h-3.5 text-[#DC2626]" />
-                        <span>{isArabic ? 'نسبة العمولة الحالية (0-100%):' : 'Active Rate (0-100%):'}</span>
+                        <span>{isArabic ? 'نسبة العمولة (0-100%):' : 'Commission Rate (0-100%):'}</span>
                       </span>
 
                       <div className="flex items-center gap-1.5 font-metric">
@@ -2807,7 +3424,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     </div>
                   </div>
 
-                  {/* Financial Breakdown */}
+                  {/* Financial Breakdown (Completed Orders Only) */}
                   <div className="space-y-1.5 font-metric text-[11px] pt-1">
                     <div className="flex justify-between text-[#78716C]">
                       <span>{isArabic ? 'اسم المستخدم للدخول:' : 'Login Username:'}</span>
@@ -2834,16 +3451,24 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                       </span>
                     </div>
                     <div className="flex justify-between text-[#78716C]">
-                      <span>{isArabic ? 'إجمالي مبيعات المتجر:' : 'Gross Store Sales:'}</span>
-                      <strong className="text-[#1C1917] font-bold">{storeSales.toFixed(2)} AED</strong>
+                      <span>{isArabic ? 'المبيعات المكتملة:' : 'Completed Sales:'}</span>
+                      <strong className="text-[#1C1917] font-bold">
+                        {storeSales.toFixed(2)} AED ({storeCompletedOrders.length})
+                      </strong>
                     </div>
-                    <div className="flex justify-between text-[#059669]">
-                      <span>{isArabic ? `عمولة المنصة (للجديد ${storeEffectiveCommission}%):` : `Platform Share (new ${storeEffectiveCommission}%):`}</span>
-                      <strong className="font-bold">+{storeCommissionAed.toFixed(2)} AED</strong>
+                    <div className="flex justify-between text-[#57534E]">
+                      <span>{isArabic ? `إجمالي العمولة (${storeEffectiveCommission}%):` : `Gross Commission (${storeEffectiveCommission}%):`}</span>
+                      <strong className="font-bold">{storeCommissionAed.toFixed(2)} AED</strong>
                     </div>
                     <div className="flex justify-between text-[#1C1917] pt-1 border-t border-[#EAE4DC]">
-                      <span>{isArabic ? 'صافي مستحقات المتجر:' : 'Net Store Payout:'}</span>
-                      <strong className="font-extrabold text-amber-900">{storeNetPayout.toFixed(2)} AED</strong>
+                      <span>{isArabic ? 'صافي العمولة المستحقة لفلاستر:' : 'Net Commission Due to Flaster:'}</span>
+                      <strong className={`font-extrabold ${storeNetDueAed >= 0 ? 'text-[#DC2626]' : 'text-[#059669]'}`}>
+                        {storeNetDueAed >= 0
+                          ? `${storeNetDueAed.toFixed(2)} AED`
+                          : isArabic
+                            ? `رصيد للمطعم +${Math.abs(storeNetDueAed).toFixed(2)} د.إ`
+                            : `Credit +${Math.abs(storeNetDueAed).toFixed(2)} AED`}
+                      </strong>
                     </div>
                   </div>
 
@@ -3517,202 +4142,21 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           </div>
 
           <div className="space-y-4">
-            {/* Dynamic Subscription Plans & Commissions Control Panel (Admin Only — Stored Strictly in Firestore DB) */}
-            <div className="p-5 rounded-2xl bg-gradient-to-br from-[#FFF8E7] to-[#FFFDF9] border-2 border-[#F4C430] space-y-4 shadow-xs">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <h4 className="font-headline font-extrabold text-sm text-[#1C1917] flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-[#9E1B28]" />
-                    <span>
-                      {isArabic
-                        ? 'إدارة باقات الاشتراك والعمولات (Normal / Pro / Max)'
-                        : 'Subscription Plans & Commissions (Normal / Pro / Max)'}
-                    </span>
-                  </h4>
-                  <p className="text-[11px] text-[#57534E] mt-1 leading-relaxed">
-                    {isArabic
-                      ? 'تُخزَّن الأسعار والعمولات والمزايا في قاعدة البيانات مباشرة بدون تعديل الكود، وتظهر فقط لأصحاب المتاجر داخل بوابة الشركاء (لا تظهر للزبائن). كل باقة تقدم قيمة إضافية واضحة: Normal لتخفيض العمولة، Pro لإضافة المتجر والصور من فريقنا، وMax للظهور في الواجهة الإعلانية الرئيسية للتطبيق.'
-                      : 'Stored directly in Firestore (never hardcoded) and shown strictly to partners inside the Partner Portal (hidden from regular customers). Each tier adds real value: Normal = reduced commission, Pro = managed store & photo setup, Max = homepage advertising showcase.'}
-                  </p>
-                </div>
-                <span
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${
-                    platformSettings.subscriptionPlans
-                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                      : 'bg-amber-100 text-amber-900 border-amber-300'
-                  }`}
-                >
-                  {platformSettings.subscriptionPlans
-                    ? isArabic
-                      ? 'محفوظة في قاعدة البيانات ✓'
-                      : 'Live in Database ✓'
-                    : isArabic
-                      ? 'بانتظار إدخال أرقامك وحفظها'
-                      : 'Not Configured Yet'}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {(
-                  [
-                    {
-                      id: 'normal' as SubscriptionTierId,
-                      title: 'Normal',
-                      badgeAr: 'تخفيض العمولة فقط',
-                      badgeEn: 'Commission Discount',
-                      priceHint: 'مثلاً 10',
-                      commHint: 'مثلاً 9',
-                      accent: 'border-[#EAE4DC] bg-white',
-                      badgeStyle: 'bg-stone-100 text-stone-800 border-stone-200',
-                    },
-                    {
-                      id: 'pro' as SubscriptionTierId,
-                      title: 'Pro',
-                      badgeAr: 'إضافة المتجر + رفع الصور من فريقنا',
-                      badgeEn: 'Managed Store + Photos',
-                      priceHint: 'مثلاً 35',
-                      commHint: 'مثلاً 9',
-                      accent: 'border-amber-300 bg-white',
-                      badgeStyle: 'bg-amber-100 text-amber-950 border-amber-300',
-                    },
-                    {
-                      id: 'max' as SubscriptionTierId,
-                      title: 'Max',
-                      badgeAr: 'واجهة إعلانية بالصفحة الرئيسية + تجهيز كامل',
-                      badgeEn: 'Homepage Ad Showcase + Full Setup',
-                      priceHint: 'مثلاً 40',
-                      commHint: 'مثلاً 7',
-                      accent: 'border-[#9E1B28]/50 bg-white',
-                      badgeStyle: 'bg-red-50 text-[#9E1B28] border-red-200',
-                    },
-                  ]
-                ).map((tier) => (
-                  <div key={tier.id} className={`p-3.5 rounded-xl border ${tier.accent} space-y-3 flex flex-col`}>
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-headline font-extrabold text-sm text-[#1C1917]">
-                          {tier.title}
-                        </span>
-                        <span className="text-[10px] font-bold text-[#78716C]">
-                          {isArabic ? 'شهري / باقة' : 'Monthly Plan'}
-                        </span>
-                      </div>
-                      <span className={`inline-block text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${tier.badgeStyle}`}>
-                        {isArabic ? tier.badgeAr : tier.badgeEn}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-bold text-[#57534E]">
-                          {isArabic ? 'السعر (د.إ):' : 'Price (AED):'}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          step="0.5"
-                          placeholder={isArabic ? tier.priceHint : 'e.g. 10'}
-                          value={planInputs[tier.id].priceAed}
-                          onChange={(e) =>
-                            setPlanInputs((prev) => ({
-                              ...prev,
-                              [tier.id]: { ...prev[tier.id], priceAed: e.target.value },
-                            }))
-                          }
-                          className="w-full h-9 px-2.5 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-metric font-bold text-[#1C1917] focus:outline-none focus:border-[#9E1B28]"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="block text-[11px] font-bold text-[#57534E]">
-                          {isArabic ? 'العمولة (%):' : 'Commission (%):'}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step="0.5"
-                          placeholder={isArabic ? tier.commHint : 'e.g. 9'}
-                          value={planInputs[tier.id].commissionPercent}
-                          onChange={(e) =>
-                            setPlanInputs((prev) => ({
-                              ...prev,
-                              [tier.id]: { ...prev[tier.id], commissionPercent: e.target.value },
-                            }))
-                          }
-                          className="w-full h-9 px-2.5 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-xs font-metric font-bold text-[#9E1B28] focus:outline-none focus:border-[#9E1B28]"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="block text-[11px] font-bold text-[#57534E]">
-                        {isArabic ? 'وصف الباقة المختصر:' : 'Short Tagline (AR):'}
-                      </label>
-                      <input
-                        type="text"
-                        value={planInputs[tier.id].taglineAr}
-                        onChange={(e) =>
-                          setPlanInputs((prev) => ({
-                            ...prev,
-                            [tier.id]: { ...prev[tier.id], taglineAr: e.target.value },
-                          }))
-                        }
-                        className="w-full h-8 px-2.5 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-[11px] text-[#1C1917] focus:outline-none focus:border-[#9E1B28]"
-                      />
-                    </div>
-
-                    <div className="space-y-1 flex-1">
-                      <label className="block text-[11px] font-bold text-[#57534E]">
-                        {isArabic ? 'مزايا الباقة (كل ميزة في سطر):' : 'Plan Perks (1 per line):'}
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={planInputs[tier.id].featuresArText}
-                        onChange={(e) =>
-                          setPlanInputs((prev) => ({
-                            ...prev,
-                            [tier.id]: { ...prev[tier.id], featuresArText: e.target.value },
-                          }))
-                        }
-                        className="w-full p-2 bg-[#FAF7F2] border border-[#EAE4DC] rounded-lg text-[11px] text-[#1C1917] leading-relaxed focus:outline-none focus:border-[#9E1B28] resize-none"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {plansSaveError && (
-                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 text-[11px] font-bold flex items-center gap-1.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-                  <span>{plansSaveError}</span>
-                </div>
-              )}
-
-              {plansSaveNotice && (
-                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11px] font-bold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
-                  <span>{plansSaveNotice}</span>
-                </div>
-              )}
-
-              <button
-                type="button"
-                disabled={isSavingPlans}
-                onClick={() => void handleSaveSubscriptionPlansOnly()}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] disabled:opacity-60 text-white font-headline font-bold text-xs shadow-sm cursor-pointer transition-all flex items-center justify-center gap-2"
-              >
-                <CheckCircle2 className="w-4 h-4 text-[#F4C430]" />
+            {/* Commission-Only Model Info Card (Paid Subscriptions Hidden) */}
+            <div className="p-4 rounded-2xl bg-[#FFF8E7] border border-[#F4C430] space-y-1.5 shadow-xs">
+              <h4 className="font-headline font-extrabold text-sm text-[#1C1917] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#9E1B28]" />
                 <span>
-                  {isSavingPlans
-                    ? isArabic
-                      ? 'جاري الحفظ في قاعدة البيانات...'
-                      : 'Saving to database...'
-                    : isArabic
-                      ? 'حفظ أسعار الباقات ونسب العمولات في قاعدة البيانات فوراً ✓'
-                      : 'Save Plans & Commissions Live to Database ✓'}
+                  {isArabic
+                    ? 'نموذج العمولة لكل متجر (الدفع عند المطعم)'
+                    : 'Commission-Per-Store Model (Pay at Restaurant)'}
                 </span>
-              </button>
+              </h4>
+              <p className="text-[11px] text-[#57534E] leading-relaxed">
+                {isArabic
+                  ? 'تعمل المنصة حالياً بنظام العمولة فقط بدون اشتراكات مدفوعة: يتم تطبيق نسبة العمولة الافتراضية أدناه على جميع المتاجر، ويمكنكِ تخصيص نسبة عمولة مستقلة لأي مطعم من تبويب "المطاعم والمتاجر الشريكة".'
+                  : 'Flaster currently operates on a commission-only model (paid subscriptions are disabled). Set the platform default commission rate below, and override any store individually inside the Partner Merchants tab.'}
+              </p>
             </div>
 
             {/* Business Name (AR & EN) & Support Phone */}
@@ -3816,43 +4260,21 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               />
             </div>
 
-            {/* Live Payment Gateway Status Card */}
-            <div className={`p-4 rounded-xl border space-y-2 ${
-              gatewayStatus?.hasLiveGateway
-                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
-                : 'bg-amber-50 border-amber-300 text-amber-950'
-            }`}>
+            {/* Pay-at-Restaurant Operation Mode Card */}
+            <div className="p-4 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-950 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-bold text-xs flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-emerald-700" />
-                  <span>{isArabic ? 'حالة بوابة الدفع الإلكتروني (Apple Pay & Cards):' : 'Online Payment Gateway Status:'}</span>
+                  <span>{isArabic ? 'وضع التشغيل الحالي (الدفع والاستلام عند المطعم):' : 'Active Operation Mode (Pay at Restaurant):'}</span>
                 </span>
-                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-                  gatewayStatus?.hasLiveGateway
-                    ? 'bg-emerald-600 text-white'
-                    : (gatewayStatus?.hasZiina || gatewayStatus?.hasStripe)
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-amber-200 text-amber-950'
-                }`}>
-                  {gatewayStatus?.hasLiveGateway
-                    ? `LIVE • ${gatewayStatus.provider}`
-                    : (gatewayStatus?.hasZiina || gatewayStatus?.hasStripe)
-                      ? (isArabic ? `وضع التجربة (TEST) • ${gatewayStatus.provider}` : `TEST MODE • ${gatewayStatus.provider}`)
-                      : isArabic ? 'غير مربوطة (Sandbox)' : 'Sandbox Mode'}
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white">
+                  {isArabic ? 'الدفع الإلكتروني والتوصيل متوقفان' : 'ONLINE_PAYMENTS_ENABLED=false'}
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed">
-                {gatewayStatus?.hasLiveGateway
-                  ? (isArabic
-                      ? `البوابة مفعّلة على الوضع الحقيقي (LIVE) عبر ${gatewayStatus.provider}. جميع مدفوعات Apple Pay والبطاقات تُخصم وتُحول مباشرة لحسابك في زينة.`
-                      : `Live production payments active via ${gatewayStatus.provider}. Apple Pay and card payments settle directly to your account.`)
-                  : (gatewayStatus?.hasZiina || gatewayStatus?.hasStripe)
-                    ? (isArabic
-                        ? `بوابة ${gatewayStatus.provider} مربوطة بالمفتاح، لكنها تعمل حالياً على وضع التجربة (ZIINA_TEST_MODE=true). للتحويل للدفع الحقيقي، غيّري ZIINA_TEST_MODE إلى false في Render ثم أعيدي النشر.`
-                        : `${gatewayStatus.provider} is connected, but currently in TEST mode (ZIINA_TEST_MODE=true). Set ZIINA_TEST_MODE=false in Render Environment to go live.`)
-                    : (isArabic
-                        ? 'لتفعيل التحصيل البنكي الحقيقي عبر Apple Pay وبطاقات Visa/Mastercard، أضيفي مفتاح ZIINA_API_TOKEN (من لوحة Ziina Business -> Developers) في إعدادات البيئة (Render Environment).'
-                        : 'To activate real bank payouts via Apple Pay & Cards, add ZIINA_API_TOKEN in environment variables.')}
+                {isArabic
+                  ? 'جميع مسارات الدفع الإلكتروني ومسارات التوصيل معطّلة بأمان على الخادم. يدفع العملاء مباشرة عند المطعم عند الاستلام (نقداً أو ببطاقة المطعم)، وتُحتسب عمولة فلاستر على الطلبات المكتملة فقط عبر تقرير الفواتير الشهرية.'
+                  : 'All online payment and delivery routes are safely disabled on the server. Customers pay directly at the restaurant upon collection, and Flaster commission is calculated strictly on completed orders in the Monthly Invoice Report.'}
               </p>
             </div>
 
@@ -3883,6 +4305,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                       partnerStores,
                       listings,
                       orders,
+                      monthlyInvoices,
                       registeredUsers,
                       socialFollowClaims,
                       commissionLogs,
@@ -3926,19 +4349,26 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                       'Payment Method',
                       'Status',
                       'Total AED',
-                      'Pickup Code',
+                      'Points Discount (Fils)',
+                      'Points Discount (AED)',
+                      '6-Digit Pickup Code',
                     ];
-                    const rows = orders.map((o) => [
-                      o.id,
-                      o.createdAt || '',
-                      o.item?.merchant?.nameAr || o.item?.merchant?.name || '',
-                      o.customerName || '',
-                      o.customerPhone || '',
-                      o.paymentMethod || '',
-                      o.status || '',
-                      Number(o.totalAed || 0).toFixed(2),
-                      o.pickupCode || '',
-                    ]);
+                    const rows = orders.map((o) => {
+                      const ptsFils = getOrderPointsDiscountFils(o);
+                      return [
+                        o.id,
+                        o.createdAt || '',
+                        o.item?.merchant?.nameAr || o.item?.merchant?.name || '',
+                        o.customerName || '',
+                        o.customerPhone || '',
+                        'Pay at Restaurant',
+                        normalizeOrderStage(o),
+                        Number(o.totalAed || 0).toFixed(2),
+                        ptsFils,
+                        filsToAed(ptsFils).toFixed(2),
+                        o.pickupCode || o.code || '',
+                      ];
+                    });
                     const csv =
                       '\uFEFF' +
                       [header, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
@@ -4198,14 +4628,20 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     </div>
                   </div>
                   <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500 text-[10px]">{isArabic ? 'مفاتيح الأمان في السيرفر' : 'Server Secrets'}</div>
-                    <div className={`font-bold mt-0.5 ${opsStatus.services.portalSecretConfigured && opsStatus.services.pickupPepperConfigured ? 'text-emerald-700' : 'text-amber-700'}`}>
+                    <div className="text-slate-500 text-[10px]">{isArabic ? 'مفاتيح الأمان وإصدار التطبيق' : 'Server Secrets & App Version'}</div>
+                    <div className={`font-bold mt-0.5 ${opsStatus.services.portalSecretConfigured && opsStatus.services.pickupPepperConfigured ? 'text-emerald-700' : 'text-red-700'}`}>
                       {opsStatus.services.portalSecretConfigured && opsStatus.services.pickupPepperConfigured
-                        ? (isArabic ? 'مضبوطة ✓' : 'Configured ✓')
-                        : (isArabic ? 'تحتاج ضبط في Render' : 'Set in Render')}
+                        ? (isArabic ? `مضبوطة ✓ (v${APP_VERSION})` : `Configured ✓ (v${APP_VERSION})`)
+                        : (isArabic ? `تحتاج ضبط في Render (v${APP_VERSION})` : `Set in Render (v${APP_VERSION})`)}
                     </div>
                   </div>
                 </div>
+
+                {opsStatus.services.portalSecretWarning && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 text-[11px] font-semibold">
+                    ⚠️ {opsStatus.services.portalSecretWarning}
+                  </div>
+                )}
 
                 {opsStatus.logs.length > 0 && (
                   <div className="space-y-1.5 pt-1 border-t border-slate-100">

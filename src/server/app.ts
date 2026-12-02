@@ -19,6 +19,40 @@ import {
 } from './rateLimiter.ts';
 import { getHealthSnapshot, recordOpsLog, trackApiRequest } from './opsService.ts';
 import { sendAdminAlertEmail } from './emailService.ts';
+import { requireAdminAuth } from './adminAuth.ts';
+
+function readServerAppVersion(): { version: string; buildId: string } {
+  let pkgVersion = '1.4.0';
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+      if (parsed.version && parsed.version !== '0.0.0') {
+        pkgVersion = parsed.version;
+      }
+    }
+  } catch {
+    // fallback
+  }
+
+  try {
+    const distVersionPath = path.resolve(process.cwd(), 'dist', 'version.json');
+    if (fs.existsSync(distVersionPath)) {
+      const parsed = JSON.parse(fs.readFileSync(distVersionPath, 'utf8')) as {
+        version?: string;
+        buildId?: string;
+      };
+      return {
+        version: parsed.version || pkgVersion,
+        buildId: parsed.buildId || pkgVersion,
+      };
+    }
+  } catch {
+    // fallback
+  }
+
+  return { version: pkgVersion, buildId: pkgVersion };
+}
 
 export interface RequestWithRawBody extends express.Request {
   rawBody?: string;
@@ -96,8 +130,63 @@ export function createServer() {
 
   // Public lightweight health check for Render & UptimeRobot monitoring
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(200).json(getHealthSnapshot());
   });
+
+  // Public non-cached build version endpoint for reliable PWA update checks
+  app.get('/api/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    const info = readServerAppVersion();
+    res.status(200).json({
+      success: true,
+      version: info.version,
+      buildId: info.buildId,
+    });
+  });
+
+  // Active API route groups that should alert admins if they ever return HTTP 500
+  const ALERTABLE_API_PREFIXES = [
+    '/api/orders',
+    '/api/auth',
+    '/api/push',
+    '/api/finance',
+    '/api/loyalty',
+    '/api/regions',
+    '/api/categories',
+    '/api/pilot',
+  ];
+
+  // Normalize dynamic IDs in API paths so duplicate errors on the same route group together
+  function normalizeAlertRoute(rawUrl: string): string {
+    const cleanPath = rawUrl.split('?')[0].slice(0, 140);
+    return cleanPath
+      .replace(/\/api\/orders\/[^/]+/i, '/api/orders/:orderId')
+      .replace(/\/api\/finance\/merchants\/[^/]+/i, '/api/finance/merchants/:merchantId')
+      .replace(/\/api\/auth\/merchants\/[^/]+/i, '/api/auth/merchants/:merchantId')
+      .replace(/\/api\/push\/[^/]+/i, (m) =>
+        /^\/api\/push\/(vapid-public-key|subscribe|unsubscribe|status|test|logs|email-settings)$/i.test(m)
+          ? m
+          : '/api/push/:id'
+      );
+  }
+
+  function isAlertableActiveApiRoute(rawUrl: string): boolean {
+    const cleanPath = rawUrl.split('?')[0].toLowerCase();
+    // Never alert on intentionally disabled payment/delivery routes
+    if (
+      cleanPath.startsWith('/api/delivery') ||
+      cleanPath.startsWith('/api/payments') ||
+      cleanPath.startsWith('/api/ziina') ||
+      cleanPath.endsWith('/delivery-status')
+    ) {
+      return false;
+    }
+    return ALERTABLE_API_PREFIXES.some(
+      (prefix) => cleanPath === prefix || cleanPath.startsWith(`${prefix}/`)
+    );
+  }
 
   // Lightweight API request telemetry & error/security observer (no PII or secrets logged)
   app.use('/api', (req, res, next) => {
@@ -113,11 +202,22 @@ export function createServer() {
           path: req.originalUrl,
           statusCode: res.statusCode,
         });
-        void sendAdminAlertEmail(
-          `5xx:${req.path}`,
-          `خطأ سيرفر (${res.statusCode}) في ${req.path}`,
-          `حدث خطأ برقم ${res.statusCode} أثناء معالجة طلب ${req.method} على المسار ${req.path}.`
-        );
+        // Send admin alert emails ONLY for genuine HTTP 500 errors on active working routes
+        if (res.statusCode === 500 && isAlertableActiveApiRoute(req.originalUrl)) {
+          const normalizedRoute = normalizeAlertRoute(req.originalUrl);
+          const timestampIso = new Date().toISOString();
+          void sendAdminAlertEmail(
+            `500:${req.method}:${normalizedRoute}`,
+            `Server Error (HTTP 500) on ${req.method} ${normalizedRoute}`,
+            `An unexpected HTTP 500 error occurred while handling ${req.method} ${normalizedRoute}. Please check Render server logs if this repeats.`,
+            {
+              method: req.method,
+              route: normalizedRoute,
+              statusCode: res.statusCode,
+              timestamp: timestampIso,
+            }
+          );
+        }
       } else if (res.statusCode === 401 || res.statusCode === 403) {
         recordOpsLog({
           level: 'warn',
@@ -135,7 +235,6 @@ export function createServer() {
   // Tiered API Rate Limiting (08: سقف للطلبات)
   app.use('/api', globalApiRateLimiter);
   app.use('/api/auth/merchant-login', authSensitiveRateLimiter);
-  app.use('/api/auth/verify-portal-pin', authSensitiveRateLimiter);
   app.use('/api/auth/email-verify', authSensitiveRateLimiter);
   app.use('/api/orders/create', transactionRateLimiter);
   app.use('/api/payments/create-intent', transactionRateLimiter);
@@ -173,12 +272,12 @@ export function createServer() {
   // Mount Dynamic Core Application Categories
   app.use('/api/categories', categoryRoutes);
 
-  // Mount Pilot Launch & Readiness routes (Al Sharisha)
-  app.get('/api/pilot/readiness', (_req, res) => {
+  // Mount Pilot Launch & Readiness routes (Admin-only)
+  app.get('/api/pilot/readiness', requireAdminAuth, (_req, res) => {
     res.json({ success: true, report: getPilotReadinessReport() });
   });
 
-  app.get('/api/pilot/stores', (_req, res) => {
+  app.get('/api/pilot/stores', requireAdminAuth, (_req, res) => {
     res.json({ success: true, stores: PILOT_STORES_RAK });
   });
 

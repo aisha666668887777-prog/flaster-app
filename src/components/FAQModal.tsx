@@ -35,23 +35,23 @@ export const FAQModal: React.FC<FAQModalProps> = ({
   const faqs = [
     {
       qAr: 'كيف أستلم طلبي من المطعم أو المخبز؟',
-      qEn: 'How do I collect my surplus order?',
-      aAr: 'الأمر بسيط جداً! بعد إتمام حجز الوجبة في التطبيق، ستحصل فوراً على فاتورة إلكترونية رقمية تحتوي على رقم استلام مكون من أربع أرقام ووقت الطلب، بالإضافة إلى رمز QR. احرص على الاحتفاظ بصورة الفاتورة لأنها مهمة جداً لاستلام طلبك مباشرة من المطعم عند الكاونتر.',
-      aEn: 'Very easy! After confirming your order, you get an instant digital invoice with a 4-digit pickup number, timestamp, and QR code. Keep the receipt image safe as it is essential for picking up your order at the counter.',
+      qEn: 'How do I collect my order from the restaurant?',
+      aAr: 'الأمر بسيط جداً! بعد تأكيد الطلب في التطبيق، ستحصل فوراً على فاتورة إلكترونية رقمية تحتوي على رمز استلام مكوّن من 6 أرقام ووقت الطلب ورمز QR. احتفظ بالفاتورة وأبرز رمز الاستلام المكوّن من 6 أرقام للمطعم عند الكاونتر لاستلام طلبك والدفع مباشرة.',
+      aEn: 'Very easy! After confirming your order, you immediately receive a digital invoice with a 6-digit pickup code, order time, and QR code. Show your 6-digit pickup code and invoice at the restaurant counter to pay and collect your order.',
       icon: Store
     },
     {
       qAr: 'ماذا أفعل إذا تأخر موعد تحضير أو تسليم الطلب؟',
       qEn: 'What should I do if the order is delayed?',
-      aAr: 'جميع المطاعم تتلقى إشعاراً صوتياً ولحظياً فور دفعك للطلب. إذا تأخر المطبخ عن موعد الاستلام أو حدث أي طارئ، يمكنك النقر على "طلب استرداد أو إلغاء" في الإيصال الرقمي أو التواصل مباشرة مع خدمة العملاء بالواتساب وسيتم حل المشكلة أو استرجاع نقودك ونقاطك فوراً.',
-      aEn: 'Kitchens receive instant sound alerts upon payment. If there is an unexpected delay, you can tap "Request Refund / Cancel" in your receipt or text customer support to resolve it immediately.',
+      aAr: 'جميع المطاعم تتلقى إشعاراً فورياً عند تأكيد طلبك. يمكنك إلغاء الطلب قبل قبول المطعم له عبر زر «إلغاء الطلب» في الإيصال الرقمي أو صفحة «طلباتي»، كما يمكنك التواصل مباشرة مع خدمة العملاء عبر الواتساب للمساعدة الفورية.',
+      aEn: 'Restaurants receive instant notifications when you place an order. You can cancel your order prior to restaurant acceptance using "Cancel Order" in your receipt or My Orders, or contact customer support on WhatsApp for immediate help.',
       icon: Clock
     },
     {
-      qAr: 'ما هي طرق الدفع المتاحة في تطبيق فلاستر Flaster؟',
-      qEn: 'What payment methods are available in Flaster?',
-      aAr: 'تختار عروضك وتؤكد الطلب من تطبيق فلاستر لتصدر لك فاتورة الشراء فوراً برقم الاستلام، ثم تتوجه إلى المطعم وتبرز الفاتورة وتدفع المبلغ مباشرة عند المطعم (نقداً أو بالبطاقة عبر جهاز المطعم). وفي حال كان المطعم يوفر خدمة التوصيل المباشر، يمكنك اختيار التوصيل والدفع لمندوب المطعم عند الاستلام.',
-      aEn: 'Place your order in Flaster to immediately receive your purchase invoice with your pickup number, then show the invoice at the restaurant and pay directly (cash or card POS). If a restaurant offers its own direct delivery, you can pay the restaurant driver on delivery.',
+      qAr: 'ما هي طريقة الدفع المتاحة في تطبيق فلاستر Flaster؟',
+      qEn: 'How do I pay for my order in Flaster?',
+      aAr: 'لا يوجد دفع إلكتروني داخل التطبيق حالياً. تختار عروضك وتؤكد الطلب في تطبيق فلاستر لتصدر لك فاتورة الشراء فوراً برمز الاستلام (6 أرقام)، ثم تتوجه إلى المطعم وتبرز الفاتورة وتدفع المبلغ مباشرة عند المطعم (نقداً أو بالبطاقة عبر جهاز المطعم).',
+      aEn: 'There is no online payment inside the app. Confirm your order in Flaster to receive your invoice and 6-digit pickup code immediately, then visit the restaurant, show your invoice, and pay directly at the restaurant (cash or restaurant card POS).',
       icon: CreditCard
     },
     {
@@ -69,10 +69,10 @@ export const FAQModal: React.FC<FAQModalProps> = ({
       icon: ShieldCheck
     },
     {
-      qAr: 'كيف يتم استرداد أموالي إذا ألغيت طلبي؟',
-      qEn: 'How are refunds handled if I cancel?',
-      aAr: 'إذا قمت بإلغاء الطلب قبل تجهيزه، يتم إرجاع أي نقاط ولاء مستخدمة إلى محفظتك فوراً، ويتم تحويل المبلغ المدفوع إلكترونياً إلى بطاقتك أو محفظتك حسب نظام الدفع المتبع دون أي تعقيد.',
-      aEn: 'If cancelled before preparation, used loyalty points return to your wallet immediately, and electronic payments are refunded promptly.',
+      qAr: 'كيف أُلغي طلبي وماذا يحدث لنقاط الولاء المستخدمة؟',
+      qEn: 'How do I cancel an order and what happens to my loyalty points?',
+      aAr: 'بما أن الدفع يتم مباشرة عند المطعم ولا يتم خصم أي مبلغ داخل التطبيق، يمكنك إلغاء الطلب بسهولة قبل قبول المطعم له عبر زر «إلغاء الطلب». وعند الإلغاء، تعود أي نقاط ولاء مستخدمة إلى محفظتك فوراً.',
+      aEn: 'Since payment is made directly at the restaurant with no in-app charge, you can cancel your order anytime before the restaurant accepts it using "Cancel Order". Any redeemed loyalty points return to your wallet immediately.',
       icon: RotateCcw
     }
   ];

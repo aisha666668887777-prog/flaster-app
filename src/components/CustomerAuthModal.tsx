@@ -83,14 +83,39 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
+  const resetFormState = () => {
+    setStep('input');
+    setEmailInput('');
+    setPhoneNumber('');
+    setNormalizedPhone('');
+    setEmailOtpCode('');
+    setExpiresAtIso(null);
+    setVerifiedMethod(null);
+    setVerifiedAtIso(null);
+    setVerificationProof(undefined);
+    setFullName('');
+    setVerifiedEmailAddress('');
+    setErrorMsg(null);
+    setInfoMsg(null);
+  };
+
   useEffect(() => {
     if (initialProfile) {
       setFullName(initialProfile.name || '');
       setVerifiedEmailAddress(initialProfile.email || '');
       setEmailInput(initialProfile.email || '');
       setPhoneNumber((initialProfile.phone || '').replace(/^\+?971/, '').trim());
+    } else {
+      // Signed out: never remember previous account's email, phone, or verification state
+      resetFormState();
     }
   }, [initialProfile]);
+
+  useEffect(() => {
+    if (isOpen && !initialProfile && !magicLinkVerifiedResult) {
+      resetFormState();
+    }
+  }, [isOpen, initialProfile, magicLinkVerifiedResult]);
 
   // If App.tsx verified a magic link on load, transition directly to verified profile step
   useEffect(() => {
@@ -576,14 +601,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="font-bold text-[#0F172A] text-xs">
-                      {isArabic ? 'رقم الهاتف المتحرك (مطلوب):' : 'Mobile Phone Number (Required):'}
-                    </label>
-                    <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                      {isArabic ? 'غير موثّق' : 'Stored as Not Verified'}
-                    </span>
-                  </div>
+                  <label className="block font-bold text-[#0F172A] mb-1.5 text-xs">
+                    {isArabic ? 'رقم الهاتف المتحرك (مطلوب):' : 'Mobile Phone Number (Required):'}
+                  </label>
                   <div className="flex items-center border border-[#CBD5E1] rounded-xl overflow-hidden focus-within:border-[#991B1B] bg-[#FAF8F5] transition-all">
                     <div className="flex items-center gap-1.5 px-3 py-2.5 bg-slate-100 border-e border-[#CBD5E1] text-[#0F172A] font-metric font-bold text-xs select-none">
                       <span>🇦🇪</span>
@@ -601,8 +621,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
                     {isArabic
-                      ? 'يُستخدم رقمك لتسليم الطلب فقط ويُحفظ بحالة «غير موثّق». التوثيق يتم عبر البريد الإلكتروني.'
-                      : 'Used for order pickup/delivery contact and stored as "not verified". Your identity is verified via email.'}
+                      ? 'يُستخدم رقم هاتفك فقط للتواصل معك بخصوص طلبك عند الحاجة. يتم توثيق حسابك عبر البريد الإلكتروني.'
+                      : 'Your phone number is used only to contact you about your order. Account verification is completed via email.'}
                   </p>
                 </div>
 
@@ -735,9 +755,6 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                     {isArabic ? 'تم توثيق البريد الإلكتروني ✓' : 'Email Verified ✓'}
                   </span>
-                  <span className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-md">
-                    {isArabic ? 'الهاتف: غير موثّق' : 'Phone: Not Verified'}
-                  </span>
                 </div>
                 <p className="text-[11px] text-emerald-800 font-metric" dir="ltr">
                   {verifiedEmailAddress}
@@ -763,14 +780,9 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-semibold text-[#0F172A]">
-                    {isArabic ? 'رقم الهاتف المتحرك (مطلوب):' : 'Mobile Phone Number (Required):'}
-                  </label>
-                  <span className="text-[10px] text-slate-500">
-                    {isArabic ? 'يُحفظ بحالة غير موثّق' : 'Marked as not verified'}
-                  </span>
-                </div>
+                <label className="block font-semibold text-[#0F172A] mb-1">
+                  {isArabic ? 'رقم الهاتف المتحرك للتواصل بخصوص الطلب (مطلوب):' : 'Mobile Phone Number for Order Contact (Required):'}
+                </label>
                 <div className="relative">
                   <input
                     type="tel"
@@ -816,8 +828,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
               </h4>
               <p className="text-xs text-slate-600">
                 {isArabic
-                  ? 'تم توثيق بريدك الإلكتروني وحفظ رقم هاتفك (غير موثّق). يمكنك الآن إتمام طلباتك.'
-                  : 'Your email is verified and your phone number is saved (marked as not verified). You can now place orders.'}
+                  ? 'تم توثيق بريدك الإلكتروني وحفظ بيانات التواصل الخاصة بك. يمكنك الآن إتمام طلباتك بسهولة.'
+                  : 'Your email is verified and your contact details are saved. You can now place orders.'}
               </p>
             </div>
           )}

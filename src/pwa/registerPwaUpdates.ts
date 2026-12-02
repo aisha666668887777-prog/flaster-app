@@ -1,18 +1,22 @@
 import { registerSW } from 'virtual:pwa-register';
+import { APP_BUILD_ID, APP_VERSION } from './appVersion';
 
 export interface PwaUpdateState {
   updateAvailable: boolean;
   isUpdating: boolean;
+  latestVersion?: string;
 }
 
 type Listener = (state: PwaUpdateState) => void;
 
 const RELOAD_GUARD_KEY = 'flaster_pwa_last_reload_ts';
-const RELOAD_COOLDOWN_MS = 10_000;
+const RELOAD_COOLDOWN_MS = 8_000;
 const UPDATE_CHECK_THROTTLE_MS = 30_000;
-const PERIODIC_CHECK_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
+const PERIODIC_CHECK_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 
 let initialized = false;
+let userRequestedUpdate = false;
+let activeRegistration: ServiceWorkerRegistration | null = null;
 let state: PwaUpdateState = {
   updateAvailable: false,
   isUpdating: false,
@@ -40,17 +44,7 @@ export function subscribePwaUpdate(listener: Listener): () => void {
   };
 }
 
-function isUserActivelyTyping(): boolean {
-  const active = document.activeElement;
-  if (!active) return false;
-  const tag = active.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-    return true;
-  }
-  return (active as HTMLElement).isContentEditable === true;
-}
-
-function canSafelyAutoReload(): boolean {
+function canSafelyReload(): boolean {
   try {
     const lastReloadRaw = sessionStorage.getItem(RELOAD_GUARD_KEY);
     if (lastReloadRaw) {
@@ -66,7 +60,7 @@ function canSafelyAutoReload(): boolean {
 }
 
 function performSafeReload() {
-  if (!canSafelyAutoReload()) {
+  if (!canSafelyReload()) {
     return;
   }
   try {
@@ -77,11 +71,20 @@ function performSafeReload() {
   window.location.reload();
 }
 
+/**
+ * Called ONLY when the user explicitly taps the Update button in the friendly banner.
+ * Sends SKIP_WAITING to the waiting service worker (keeping Web Push subscriptions intact)
+ * and reloads once the new worker takes control.
+ */
 export async function applyPwaUpdateNow(): Promise<void> {
   if (state.isUpdating) return;
+  userRequestedUpdate = true;
   setState({ isUpdating: true });
 
   try {
+    if (activeRegistration?.waiting) {
+      activeRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    }
     if (triggerUpdateFn) {
       await triggerUpdateFn(true);
     }
@@ -89,16 +92,52 @@ export async function applyPwaUpdateNow(): Promise<void> {
     // Fall back to direct reload below
   }
 
-  // Fallback reload in case SW already activated or controllerchange didn't fire
+  // Fallback reload in case waiting SW already activated or /api/version detected a new build
   window.setTimeout(() => {
     performSafeReload();
-  }, 400);
+  }, 600);
 }
 
 /**
- * Unregister any leftover legacy `/service-worker.js` registrations and purge
- * old static `flaster-pwa-cache-*` caches so Workbox `/sw.js` is the single
- * source of truth for offline caching and updates.
+ * Fallback version check against /api/version (never cached) so iOS/Android standalone PWAs
+ * still detect a new Render deployment even if the browser deferred checking sw.js.
+ */
+async function checkServerVersionFallback(): Promise<void> {
+  if (!navigator.onLine) return;
+  try {
+    const res = await fetch(`/api/version?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as {
+      success?: boolean;
+      version?: string;
+      buildId?: string;
+    };
+    if (!data?.success || !data.buildId) return;
+
+    // Only treat as a newer build when both sides carry a real buildId and they differ
+    if (data.buildId !== APP_BUILD_ID && data.buildId !== APP_VERSION) {
+      if (activeRegistration) {
+        activeRegistration.update().catch(() => {
+          // ignore
+        });
+      }
+      setState({
+        updateAvailable: true,
+        isUpdating: false,
+        latestVersion: data.version,
+      });
+    }
+  } catch {
+    // Ignore transient offline errors
+  }
+}
+
+/**
+ * Unregister any leftover legacy `/service-worker.js` registrations (NEVER touches `/sw.js`
+ * or active Web Push subscriptions) and purge obsolete `flaster-pwa-cache-*` caches.
  */
 async function cleanupLegacyServiceWorkers(): Promise<void> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
@@ -147,47 +186,40 @@ export function initPwaUpdates(): void {
   // Run legacy SW cleanup asynchronously without blocking initial render
   void cleanupLegacyServiceWorkers();
 
-  // Only auto-reload when a previous SW was already controlling the page
-  // (avoids unnecessary reload on first-ever visit)
-  const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
   let controllerReloadTriggered = false;
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadControllerAtBoot || controllerReloadTriggered) {
+    // Never interrupt the user mid-checkout or mid-form with an unrequested reload.
+    // Only reload automatically if the user explicitly tapped the Update button!
+    if (!userRequestedUpdate || controllerReloadTriggered) {
       return;
     }
     controllerReloadTriggered = true;
-
-    // If user is mid-input (e.g., checkout/auth form), prompt via banner instead of interrupting
-    if (isUserActivelyTyping()) {
-      setState({ updateAvailable: true, isUpdating: false });
-      return;
-    }
-
     performSafeReload();
   });
 
-  // Listen for migration completion message from legacy /service-worker.js
+  // Listen for migration completion message from legacy /service-worker.js (show banner, never interrupt)
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'FLASTER_LEGACY_SW_CLEANED') {
-      if (isUserActivelyTyping()) {
-        setState({ updateAvailable: true, isUpdating: false });
-      } else {
-        performSafeReload();
-      }
+      setState({ updateAvailable: true, isUpdating: false });
     }
   });
 
-  // Register Workbox Service Worker generated by vite-plugin-pwa (/sw.js)
-  // In dev mode (when devOptions.enabled is false), virtual:pwa-register is a safe no-op.
+  // Register Workbox Service Worker generated by vite-plugin-pwa (/sw.js) in prompt mode
   triggerUpdateFn = registerSW({
     immediate: true,
     onNeedRefresh() {
-      // Exposed in case a waiting SW needs user confirmation
+      // New service worker is installed and waiting — show friendly banner without interrupting user
       setState({ updateAvailable: true, isUpdating: false });
     },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
+      activeRegistration = registration;
+
+      // If a waiting worker already exists when the app opens, show the banner immediately
+      if (registration.waiting) {
+        setState({ updateAvailable: true, isUpdating: false });
+      }
 
       const checkForUpdate = (force = false) => {
         if (!navigator.onLine) return;
@@ -199,13 +231,13 @@ export function initPwaUpdates(): void {
         registration.update().catch(() => {
           // Ignore transient offline/network update errors
         });
+        void checkServerVersionFallback();
       };
 
-      // Check immediately on startup
+      // Check immediately when the app opens
       checkForUpdate(true);
 
-      // Critical for iOS Safari & Android Home Screen standalone PWAs:
-      // Standalone apps stay suspended in memory; re-check whenever app returns to foreground.
+      // Re-check whenever standalone PWA returns to foreground
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           checkForUpdate();
@@ -228,10 +260,10 @@ export function initPwaUpdates(): void {
         checkForUpdate(true);
       });
 
-      // Periodic background check while open
+      // Periodic background check every 30 minutes while open
       window.setInterval(() => {
         if (document.visibilityState === 'visible') {
-          checkForUpdate();
+          checkForUpdate(true);
         }
       }, PERIODIC_CHECK_INTERVAL_MS);
     },

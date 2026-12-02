@@ -27,6 +27,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsubscribe();
   }, []);
 
+  const handleSignOut = async () => {
+    setCurrentUser(null);
+    await signOutUser();
+  };
+
   const isSuperAdmin = currentUser?.role === 'super_admin';
   const isMerchant = currentUser?.role === 'merchant';
 
@@ -38,7 +43,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signInAsGuest,
         signInWithGoogle,
         linkGuestWithGoogle,
-        signOut: signOutUser,
+        signOut: handleSignOut,
         isSuperAdmin,
         isMerchant
       }}

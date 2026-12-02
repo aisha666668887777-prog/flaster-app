@@ -16,16 +16,84 @@ import { auth, db } from './config';
 import { AppUser, UserRole } from '../types';
 import { ADMIN_EMAIL_ALLOWLIST } from '../config/platformConfig';
 
-const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({
-  prompt: 'select_account',
-});
+function createGoogleAuthProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({
+    prompt: 'select_account',
+  });
+  return provider;
+}
 
 let recaptchaVerifierInstance: RecaptchaVerifier | null = null;
 
 /**
+ * Strict client-side admin check: relies ONLY on Firebase Auth currentUser
+ * with verified email (or verified Firebase admin claims). NEVER trusts localStorage profiles.
+ */
+export function isVerifiedFirebaseAdminUser(user: AppUser | null | undefined): boolean {
+  if (!user || user.isAnonymous) return false;
+  if (user.isAdmin) return true;
+  return Boolean(
+    user.email &&
+      user.emailVerified === true &&
+      ADMIN_EMAIL_ALLOWLIST.includes(user.email.toLowerCase())
+  );
+}
+
+/**
+ * Clears all locally stored customer/merchant session, wallet, cart, and profile data
+ * without touching the Service Worker or Web Push notification subscription.
+ */
+export function clearLocalUserSessionStorage(): void {
+  if (typeof window === 'undefined') return;
+
+  const userLocalPrefixes = [
+    'flaster_wallet_',
+    'flaster_loyalty_',
+    'flaster_customer_',
+    'flaster_profile',
+    'flaster_user_',
+    'flaster_cart',
+    'flaster_favorites',
+    'flaster_orders',
+    'flaster_pending_',
+    'flaster_portal_',
+  ];
+
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && userLocalPrefixes.some((prefix) => key.startsWith(prefix))) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted storage errors
+  }
+
+  try {
+    const sessionKeysToRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i += 1) {
+      const key = window.sessionStorage.key(i);
+      if (key && key !== 'flaster_pwa_last_reload_ts') {
+        sessionKeysToRemove.push(key);
+      }
+    }
+    for (const key of sessionKeysToRemove) {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore restricted storage errors
+  }
+}
+
+/**
  * Checks if a user is an authorized administrator via custom claims,
- * bootstrapped admin email, or Firestore /admins/{uid} document.
+ * verified bootstrapped admin email, or Firestore /admins/{uid} document.
  */
 export async function checkIsUserAdmin(user: FirebaseUser): Promise<boolean> {
   try {
@@ -41,7 +109,7 @@ export async function checkIsUserAdmin(user: FirebaseUser): Promise<boolean> {
 
     if (
       user.email &&
-      user.emailVerified &&
+      user.emailVerified === true &&
       ADMIN_EMAIL_ALLOWLIST.includes(user.email.toLowerCase())
     ) {
       return true;
@@ -52,8 +120,12 @@ export async function checkIsUserAdmin(user: FirebaseUser): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fallback to email allowlist check if Firestore read is offline
-    if (user.email && ADMIN_EMAIL_ALLOWLIST.includes(user.email.toLowerCase())) {
+    // Fallback to verified email allowlist check only if Firestore read is offline
+    if (
+      user.email &&
+      user.emailVerified === true &&
+      ADMIN_EMAIL_ALLOWLIST.includes(user.email.toLowerCase())
+    ) {
       return true;
     }
   }
@@ -79,7 +151,11 @@ export async function mapFirebaseUser(user: FirebaseUser | null): Promise<AppUse
       role = 'super_admin';
     }
   } catch {
-    if (user.email && ADMIN_EMAIL_ALLOWLIST.includes(user.email.toLowerCase())) {
+    if (
+      user.email &&
+      user.emailVerified === true &&
+      ADMIN_EMAIL_ALLOWLIST.includes(user.email.toLowerCase())
+    ) {
       isAdmin = true;
       role = 'super_admin';
     }
@@ -88,6 +164,7 @@ export async function mapFirebaseUser(user: FirebaseUser | null): Promise<AppUse
   return {
     uid: user.uid,
     email: user.email,
+    emailVerified: Boolean(user.emailVerified),
     displayName: user.displayName,
     phone: user.phoneNumber,
     isAnonymous: user.isAnonymous,
@@ -138,10 +215,19 @@ export async function signInAsGuest(): Promise<AppUser> {
 }
 
 /**
- * Google Sign-In for store merchants and platform admins
+ * Google Sign-In for customers, store merchants, and platform admins.
+ * Always forces Google's account chooser (prompt: 'select_account') so users can switch accounts.
  */
 export async function signInWithGoogle(): Promise<AppUser> {
-  const cred = await signInWithPopup(auth, googleProvider);
+  if (auth.currentUser) {
+    try {
+      await fbSignOut(auth);
+    } catch {
+      // continue to fresh Google account chooser
+    }
+  }
+  const provider = createGoogleAuthProvider();
+  const cred = await signInWithPopup(auth, provider);
   const appUser = await mapFirebaseUser(cred.user);
   if (!appUser) throw new Error('Failed to sign in with Google');
   return appUser;
@@ -155,16 +241,25 @@ export async function linkGuestWithGoogle(): Promise<AppUser> {
   if (!auth.currentUser.isAnonymous) {
     throw new Error('Current user is not anonymous');
   }
-  const cred = await linkWithPopup(auth.currentUser, googleProvider);
+  const provider = createGoogleAuthProvider();
+  const cred = await linkWithPopup(auth.currentUser, provider);
   const appUser = await mapFirebaseUser(cred.user);
   if (!appUser) throw new Error('Failed to link account');
   return appUser;
 }
 
 /**
- * Sign out current session
+ * Fully sign out current Firebase session and clean up auth helpers
  */
 export async function signOutUser(): Promise<void> {
+  if (recaptchaVerifierInstance) {
+    try {
+      recaptchaVerifierInstance.clear();
+    } catch {
+      // ignore
+    }
+    recaptchaVerifierInstance = null;
+  }
   await fbSignOut(auth);
 }
 

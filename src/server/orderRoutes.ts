@@ -24,7 +24,8 @@ import {
 import { awardPurchaseReward, refundRedeemedPoints } from './loyaltyService.ts';
 import { MIN_MERCHANT_ITEM_PRICE_FILS } from '../config/platformConfig.ts';
 import { getEmailServiceStatus, sendOrderConfirmationEmail } from './emailService.ts';
-import { getMerchantContactForAlert } from './financeService.ts';
+import { getMerchantContactForAlert, updateTransactionLedgerStatus } from './financeService.ts';
+import { isOnlinePaymentsEnabled } from './paymentService.ts';
 import { sendRestaurantNewOrderNotification } from './pushNotificationService.ts';
 import { isCustomerEmailVerifiedForOrder } from './emailVerificationService.ts';
 import { recordOpsLog } from './opsService.ts';
@@ -32,43 +33,21 @@ import { recordOpsLog } from './opsService.ts';
 const router = express.Router();
 
 /**
- * Valid state transitions for the order status flow:
- * placed -> accepted -> preparing -> ready -> picked_up / delivered -> completed / cancelled
+ * Valid state transitions for the simplified pay-at-restaurant order flow:
+ * placed -> accepted -> ready -> completed (or cancelled before completion)
  */
 export function isValidTransition(currentStatus: string, newStatus: string): boolean {
   const curr = currentStatus.toLowerCase();
   const next = newStatus.toLowerCase();
 
   if (curr === 'placed' || curr === 'pending' || curr === 'new') {
-    return next === 'accepted' || next === 'preparing' || next === 'cancelled';
+    return next === 'accepted' || next === 'ready' || next === 'completed' || next === 'collected' || next === 'cancelled';
   }
-  if (curr === 'accepted') {
-    return (
-      next === 'preparing' ||
-      next === 'ready' ||
-      next === 'ready_for_pickup' ||
-      next === 'cancelled'
-    );
+  if (curr === 'accepted' || curr === 'preparing') {
+    return next === 'ready' || next === 'ready_for_pickup' || next === 'completed' || next === 'collected' || next === 'cancelled';
   }
-  if (curr === 'preparing') {
-    return (
-      next === 'ready' ||
-      next === 'ready_for_pickup' ||
-      next === 'out_for_delivery' ||
-      next === 'cancelled'
-    );
-  }
-  if (curr === 'ready' || curr === 'ready_for_pickup') {
-    return (
-      next === 'picked_up' ||
-      next === 'out_for_delivery' ||
-      next === 'delivered' ||
-      next === 'completed' ||
-      next === 'collected'
-    );
-  }
-  if (curr === 'picked_up' || curr === 'out_for_delivery' || curr === 'delivered') {
-    return next === 'completed' || next === 'collected' || next === 'delivered';
+  if (curr === 'ready' || curr === 'ready_for_pickup' || curr === 'picked_up') {
+    return next === 'completed' || next === 'collected' || next === 'cancelled';
   }
   return false; // completed / collected / cancelled are terminal
 }
@@ -334,11 +313,13 @@ router.post('/create', async (req, res) => {
       quantity: Number(it?.quantity || 0),
     }));
 
-    const resolvedFulfillmentType = fulfillmentType === 'delivery' ? 'delivery' : 'pickup';
-    const resolvedDeliveryAddress =
-      resolvedFulfillmentType === 'delivery' && typeof deliveryAddress === 'string'
-        ? deliveryAddress.trim().slice(0, 300)
-        : '';
+    // Delivery and online payments are disabled: strictly restaurant collection + pay at restaurant
+    const resolvedFulfillmentType = 'pickup' as const;
+    const resolvedDeliveryAddress = '';
+    const resolvedPaymentMethod =
+      isOnlinePaymentsEnabled() && (paymentMethod === 'apple_pay' || paymentMethod === 'credit_card')
+        ? paymentMethod
+        : 'pickup_cash';
 
     const orderResult = await createOrderAtomic({
       customerId: resolvedCustomerId,
@@ -348,13 +329,10 @@ router.post('/create', async (req, res) => {
       merchantId,
       items: sanitizedItems,
       fulfillmentType: resolvedFulfillmentType,
-      paymentMethod:
-        paymentMethod === 'apple_pay' || paymentMethod === 'credit_card'
-          ? paymentMethod
-          : 'pickup_cash',
-      paymentStatus,
-      paymentTransactionId,
-      paymentGateway,
+      paymentMethod: resolvedPaymentMethod,
+      paymentStatus: resolvedPaymentMethod === 'pickup_cash' ? 'pending_cash' : paymentStatus,
+      paymentTransactionId: isOnlinePaymentsEnabled() ? paymentTransactionId : undefined,
+      paymentGateway: resolvedPaymentMethod === 'pickup_cash' ? 'Pay at Restaurant' : paymentGateway,
       idempotencyKey: key,
       pointsToRedeem: typeof pointsToRedeem === 'number' ? pointsToRedeem : 0,
     });
@@ -495,6 +473,7 @@ router.post('/refund', async (req, res) => {
       return res.status(result.notFound ? 404 : 400).json(result);
     }
 
+    await updateTransactionLedgerStatus(orderId, 'cancelled');
     return res.status(200).json(result);
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
@@ -595,13 +574,10 @@ router.post('/verify-pickup', requireMerchantOrAdminAuth, async (req, res) => {
 
         resolvedCustomerId = orderData.customerId || resolvedCustomerId;
 
-        if (
-          orderData.status !== 'ready_for_pickup' &&
-          orderData.status !== 'ready' &&
-          orderData.workflowStatus !== 'ready'
-        ) {
+        const orderCurrentState = String(orderData.workflowStatus || orderData.status || 'placed').toLowerCase();
+        if (orderCurrentState === 'completed' || orderCurrentState === 'collected' || orderCurrentState === 'cancelled') {
           throw new Error(
-            `INVALID_STATE: الطلب غير جاهز للاستلام بعد (الحالة الحالية: ${orderData.status})`
+            `INVALID_STATE: لا يمكن إغلاق هذا الطلب لأن حالته الحالية (${orderCurrentState})`
           );
         }
 
@@ -650,6 +626,7 @@ router.post('/verify-pickup', requireMerchantOrAdminAuth, async (req, res) => {
         };
       });
 
+      await updateTransactionLedgerStatus(orderId, 'completed', result.completedAt);
       const rewardInfo = resolvedCustomerId
         ? awardPurchaseReward(resolvedCustomerId, orderId)
         : undefined;
@@ -683,6 +660,7 @@ router.post('/verify-pickup', requireMerchantOrAdminAuth, async (req, res) => {
           error: localResult.error,
         });
       }
+      await updateTransactionLedgerStatus(orderId, 'completed', localResult.completedAt);
       return res.status(200).json(localResult);
     }
   } catch (err: unknown) {
@@ -725,7 +703,12 @@ router.post('/update-status', requireMerchantOrAdminAuth, async (req, res) => {
     }
 
     const currentStatus = cached.workflowStatus || cached.status || 'placed';
-    const normalizedWorkflow = newStatus === 'ready_for_pickup' ? 'ready' : newStatus;
+    const normalizedWorkflow =
+      newStatus === 'ready_for_pickup'
+        ? 'ready'
+        : newStatus === 'collected' || newStatus === 'delivered' || newStatus === 'picked_up'
+          ? 'completed'
+          : newStatus;
 
     if (!isValidTransition(currentStatus, newStatus)) {
       return res.status(400).json({
@@ -739,16 +722,19 @@ router.post('/update-status', requireMerchantOrAdminAuth, async (req, res) => {
     cached.updatedAt = nowIso;
     registerOrderInServerCache(cached);
 
+    await updateTransactionLedgerStatus(
+      orderId,
+      normalizedWorkflow,
+      normalizedWorkflow === 'completed' ? nowIso : undefined
+    );
+
     let rewardInfo = undefined;
     const effectiveCustomerId = customerId || cached.customerId;
-    if (
-      (newStatus === 'completed' || newStatus === 'collected' || newStatus === 'delivered' || newStatus === 'picked_up') &&
-      effectiveCustomerId
-    ) {
+    if (normalizedWorkflow === 'completed' && effectiveCustomerId) {
       rewardInfo = awardPurchaseReward(effectiveCustomerId, orderId);
     }
 
-    if (newStatus === 'cancelled' && effectiveCustomerId && cached.pointsRedeemed > 0) {
+    if (normalizedWorkflow === 'cancelled' && effectiveCustomerId && cached.pointsRedeemed > 0) {
       refundRedeemedPoints(effectiveCustomerId, orderId);
     }
 
@@ -758,6 +744,7 @@ router.post('/update-status', requireMerchantOrAdminAuth, async (req, res) => {
         {
           status: normalizedWorkflow,
           workflowStatus: normalizedWorkflow,
+          ...(normalizedWorkflow === 'completed' ? { completedAt: nowIso } : {}),
           ...(merchantNotes ? { merchantNotes: String(merchantNotes).slice(0, 300) } : {}),
           ...(cancellationReason ? { cancellationReason: String(cancellationReason).slice(0, 300) } : {}),
           updatedAt: nowIso,
@@ -772,7 +759,7 @@ router.post('/update-status', requireMerchantOrAdminAuth, async (req, res) => {
       success: true,
       orderId,
       previousStatus: currentStatus,
-      newStatus,
+      newStatus: normalizedWorkflow,
       rewardInfo,
       updatedAt: nowIso,
     });

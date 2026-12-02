@@ -93,12 +93,12 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
   const vatFils = order.vatFils ?? calculateIncludedVatFils(totalFils);
   const netExclVatFils = calculateNetExclVatFils(totalFils);
 
-  const isRefunded = order.refundStatus === 'refunded' || order.status === 'cancelled';
+  const isCancelled = order.refundStatus === 'refunded' || order.status === 'cancelled';
   const currentWorkflow = (order.workflowStatus || 'placed').toLowerCase();
 
-  // Refund allowed ONLY before merchant accepts or prepares the order ('placed' / 'new')
-  const isRefundAllowed =
-    !isRefunded &&
+  // Cancellation allowed ONLY before merchant accepts the order ('placed' / 'new')
+  const isCancelAllowed =
+    !isCancelled &&
     order.status === 'active' &&
     (currentWorkflow === 'placed' || currentWorkflow === 'new');
 
@@ -106,7 +106,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
     window.print();
   };
 
-  const handleRefundSubmit = async (e: React.FormEvent) => {
+  const handleCancelSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onRequestRefund) return;
 
@@ -121,8 +121,8 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
           text:
             result.message ||
             (isArabic
-              ? 'لا يمكن استرداد الطلب بعد قبول المتجر له أو بدء تحضيره.'
-              : 'Refund blocked: Order has already been accepted or prepared.'),
+              ? 'لا يمكن إلغاء الطلب بعد قبول المتجر له.'
+              : 'Cancellation blocked: Order has already been accepted by the restaurant.'),
         });
       } else {
         setRefundStatusMsg({
@@ -130,8 +130,8 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
           text:
             (result && result.message) ||
             (isArabic
-              ? '✓ تمت الموافقة على الاسترداد وإلغاء الطلب بنجاح.'
-              : '✓ Refund approved and order cancelled.'),
+              ? '✓ تم إلغاء الطلب بنجاح وإرجاع أي نقاط مستخدمة إلى محفظتك.'
+              : '✓ Order cancelled successfully. Any redeemed points have been returned to your wallet.'),
         });
         setTimeout(() => {
           setShowRefundForm(false);
@@ -141,8 +141,8 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
       setRefundStatusMsg({
         type: 'error',
         text: isArabic
-          ? 'حدث خطأ أثناء معالجة طلب الاسترداد.'
-          : 'Failed to process refund request.',
+          ? 'حدث خطأ أثناء معالجة طلب الإلغاء.'
+          : 'Failed to process cancellation request.',
       });
     } finally {
       setIsSubmittingRefund(false);
@@ -218,13 +218,13 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             </span>
           </div>
 
-          {/* 4-Digit Pickup Number, Exact Timestamp & Important Warning */}
+          {/* 6-Digit Pickup Code, Exact Timestamp & Important Warning */}
           <div className="p-4 bg-amber-50/70 border border-amber-300 rounded-2xl text-center space-y-2">
             <span className="text-[10px] uppercase font-bold text-amber-900 tracking-wider block">
-              {isArabic ? 'رقم الاستلام (الرقم المكون من 4 أرقام):' : '4-Digit Pickup Number:'}
+              {isArabic ? 'رمز الاستلام (6 أرقام):' : '6-Digit Pickup Code:'}
             </span>
             <span className="font-metric font-black text-3xl text-[#9E1B28] tracking-widest block">
-              #{order.pickupCode || order.code || '4829'}
+              #{order.pickupCode || order.code}
             </span>
             <div className="text-[11px] text-slate-700 font-bold flex items-center justify-center gap-2 font-metric">
               <span>🕒 {isArabic ? 'وقت الطلب:' : 'Ordered at:'}</span>
@@ -236,18 +236,20 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
               </span>
             </div>
             <p className="text-[10px] text-red-700 font-extrabold bg-red-50 p-2 rounded-lg border border-red-200 leading-snug">
-              {isArabic ? '⚠️ صورة الفاتورة هذه مهمة جداً لاستلام الطلب من المطعم' : '⚠️ This receipt image is essential for order pickup'}
+              {isArabic
+                ? '⚠️ أبرِز رمز الاستلام المكوّن من 6 أرقام وفاتورة الطلب للمطعم عند الاستلام والدفع المباشر.'
+                : '⚠️ Show this 6-digit pickup code and receipt at the restaurant counter to pay and collect your order.'}
             </p>
           </div>
 
-          {/* Refund Banner if Refunded */}
-          {isRefunded && (
+          {/* Cancelled Banner */}
+          {isCancelled && (
             <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-900 font-bold flex items-center gap-2">
               <RotateCcw className="w-4 h-4 text-rose-600" />
               <span>
                 {isArabic
-                  ? 'تم إلغاء هذا الطلب واسترداد المبلغ والنقاط'
-                  : 'This order was refunded & cancelled'}
+                  ? 'تم إلغاء هذا الطلب وإرجاع أي نقاط مستخدمة إلى محفظتك'
+                  : 'This order was cancelled (any redeemed points returned to your wallet)'}
               </span>
             </div>
           )}
@@ -350,13 +352,9 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
 
             <div className="flex justify-between text-sm font-extrabold text-[#0F172A] pt-2 border-t border-slate-200">
               <span>
-                {order.paymentMethod === 'pickup_cash'
-                  ? isArabic
-                    ? 'الإجمالي المطلوب عند الاستلام (شامل 5% ض.ق.م):'
-                    : 'Total Payable on Collection (Incl. 5% VAT):'
-                  : isArabic
-                    ? 'الإجمالي المدفوع (شامل 5% ض.ق.م):'
-                    : 'Total Paid (Incl. 5% VAT):'}
+                {isArabic
+                  ? 'الإجمالي المطلوب عند المطعم (شامل 5% ض.ق.م):'
+                  : 'Total Payable at Restaurant (Incl. 5% VAT):'}
               </span>
               <span className="text-[#DC2626] font-black">
                 {formatFilsToAedString(totalFils)} {t.currency}
@@ -364,75 +362,22 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             </div>
 
             <div className="flex justify-between text-[11px] text-slate-500 pt-1">
-              <span>{isArabic ? 'طريقة الاستلام:' : 'Fulfillment:'}</span>
+              <span>{isArabic ? 'طريقة الاستلام:' : 'Collection:'}</span>
               <span className="font-bold text-[#0F172A]">
-                {order.fulfillmentType === 'delivery'
-                  ? isArabic
-                    ? '🚚 توصيل مباشر من المطعم'
-                    : '🚚 Direct Restaurant Delivery'
-                  : isArabic
-                    ? '🏪 استلام مباشر من المطعم'
-                    : '🏪 Direct Pickup at Restaurant'}
+                {isArabic
+                  ? '🏪 استلام مباشر من المطعم'
+                  : '🏪 Direct Pickup at Restaurant'}
               </span>
             </div>
-
-            {order.fulfillmentType === 'delivery' && order.deliveryAddress && (
-              <div className="flex justify-between gap-2 text-[11px] text-slate-500">
-                <span className="shrink-0">{isArabic ? 'عنوان التوصيل:' : 'Delivery Address:'}</span>
-                <span className="font-semibold text-[#0F172A] text-end">{order.deliveryAddress}</span>
-              </div>
-            )}
 
             <div className="flex justify-between text-[11px] text-slate-500 pt-1">
               <span>{isArabic ? 'طريقة الدفع:' : 'Payment Method:'}</span>
               <span className="font-bold text-[#0F172A]">
-                {order.paymentMethod === 'pickup_cash'
-                  ? order.fulfillmentType === 'delivery'
-                    ? isArabic
-                      ? '💵 / 💳 الدفع لمندوب المطعم (كاش أو بطاقة)'
-                      : '💵 / 💳 Pay Driver on Delivery (Cash/Card)'
-                    : isArabic
-                      ? '💵 / 💳 الدفع عند المطعم (كاش أو بطاقة)'
-                      : '💵 / 💳 Pay at Restaurant (Cash/Card)'
-                  : order.paymentMethod === 'apple_pay'
-                    ? ` Apple Pay (${order.paymentGateway || 'Ziina / Stripe UAE'})`
-                    : `💳 ${isArabic ? 'بطاقة ائتمانية' : 'Card Payment'} (${order.paymentGateway || 'Ziina / Stripe UAE'})`}
+                {isArabic
+                  ? '💵 / 💳 الدفع عند المطعم (كاش أو بطاقة)'
+                  : '💵 / 💳 Pay at Restaurant (Cash or Card)'}
               </span>
             </div>
-
-            {order.paymentMethod !== 'pickup_cash' && !isRefunded && (
-              <div className="pt-2">
-                <div
-                  className={`w-full py-2 px-3 rounded-lg font-bold text-[11px] flex items-center justify-between gap-2 border ${
-                    order.paymentStatus === 'paid'
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                    <span>
-                      {order.paymentStatus === 'paid'
-                        ? isArabic
-                          ? 'مدفوع وموثّق إلكترونياً'
-                          : 'Paid & Gateway Verified'
-                        : order.paymentStatus === 'sandbox_paid'
-                          ? isArabic
-                            ? 'دفع تجريبي (Sandbox Test)'
-                            : 'Sandbox Test Payment'
-                          : isArabic
-                            ? 'معاملة دفع إلكتروني'
-                            : 'Electronic Payment'}
-                    </span>
-                  </span>
-                  {order.paymentTransactionId && (
-                    <span className="font-metric text-[10px] opacity-80 truncate max-w-[140px]">
-                      {order.paymentTransactionId}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Restaurant Phone Number & Small QR Code Card */}
@@ -448,49 +393,47 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             </div>
           </div>
 
-          {/* Refund Policy & Trigger Section */}
+          {/* Cancellation Policy & Trigger Section */}
           <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5 text-[11px]">
             <p className="font-bold text-[#0F172A] flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-              <span>{isArabic ? 'سياسة الإلغاء والاسترداد:' : 'Refund & Cancellation Policy:'}</span>
+              <span>{isArabic ? 'سياسة الإلغاء:' : 'Cancellation Policy:'}</span>
             </p>
             <p className="text-slate-600 leading-relaxed">
               {isArabic
-                ? 'يُسمح بإلغاء الطلب واسترداد المبلغ فقط قبل قبول المتجر للطلب أو بدء تحضيره. يُحظر الاسترداد بعد بدء التحضير أو الاستلام.'
-                : 'Cancellations and refunds are allowed strictly before the merchant accepts or prepares the order, and are blocked after preparation or pickup.'}
+                ? 'يُسمح بإلغاء الطلب فقط قبل قبول المتجر للطلب (وتعود أي نقاط مستبدلة إلى محفظتك فوراً). لا يوجد دفع داخل التطبيق؛ الدفع يتم مباشرة عند الاستلام في المطعم.'
+                : 'Orders may be cancelled strictly before the restaurant accepts the order (any redeemed loyalty points return to your wallet immediately). Payment is made directly at the restaurant upon collection.'}
             </p>
           </div>
 
-          {!isRefunded && (
+          {!isCancelled && (
             <div className="pt-1 print:hidden">
-              {isRefundAllowed ? (
+              {isCancelAllowed ? (
                 !showRefundForm ? (
                   <button
                     onClick={() => setShowRefundForm(true)}
-                    className="w-full py-2 px-3 rounded-lg border border-slate-200 hover:border-red-300 text-slate-600 hover:text-red-700 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+                    className="w-full py-2 px-3 rounded-lg border border-slate-200 hover:border-red-300 text-slate-600 hover:text-red-700 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                     <span>
                       {isArabic
-                        ? 'إلغاء الطلب واسترداد المبلغ (متاح قبل قبول المتجر)'
-                        : 'Cancel & Request Refund (Available prior to merchant acceptance)'}
+                        ? 'إلغاء الطلب (متاح قبل قبول المطعم)'
+                        : 'Cancel Order (Available before restaurant accepts)'}
                     </span>
                   </button>
                 ) : (
                   <form
-                    onSubmit={handleRefundSubmit}
+                    onSubmit={handleCancelSubmit}
                     className="p-3.5 bg-rose-50 rounded-xl border border-rose-200 space-y-2.5 animate-in fade-in"
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-rose-900 text-xs">
-                        {isArabic
-                          ? 'طلب استرداد وإلغاء الطلب:'
-                          : 'Request Order Refund:'}
+                        {isArabic ? 'تأكيد إلغاء الطلب:' : 'Cancel Order:'}
                       </span>
                       <button
                         type="button"
                         onClick={() => setShowRefundForm(false)}
-                        className="text-slate-400 hover:text-slate-700"
+                        className="text-slate-400 hover:text-slate-700 cursor-pointer"
                       >
                         ✕
                       </button>
@@ -501,10 +444,10 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                       onChange={(e) => setRefundReason(e.target.value)}
                       className="w-full h-9 px-2 bg-white border border-rose-300 rounded-lg text-xs text-rose-950 focus:outline-none"
                     >
-                      <option value="إلغاء قبل بدء التحضير">
+                      <option value="إلغاء قبل قبول المطعم">
                         {isArabic
-                          ? 'إلغاء قبل قبول المتجر أو بدء التحضير'
-                          : 'Cancel prior to merchant acceptance'}
+                          ? 'إلغاء قبل قبول المطعم للطلب'
+                          : 'Cancel prior to restaurant acceptance'}
                       </option>
                       <option value="تم الطلب بالخطأ">
                         {isArabic ? 'تم الطلب بالخطأ' : 'Ordered by mistake'}
@@ -531,15 +474,15 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                     <button
                       type="submit"
                       disabled={isSubmittingRefund}
-                      className="w-full py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm transition-colors"
+                      className="w-full py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm transition-colors cursor-pointer"
                     >
                       {isSubmittingRefund
                         ? isArabic
                           ? 'جاري التحقق من الخادم...'
                           : 'Validating on server...'
                         : isArabic
-                          ? 'تأكيد الإلغاء والاسترداد'
-                          : 'Confirm Refund & Cancel'}
+                          ? 'تأكيد إلغاء الطلب'
+                          : 'Confirm Order Cancellation'}
                     </button>
                   </form>
                 )
@@ -548,8 +491,8 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
                   <Lock className="w-3.5 h-3.5 text-slate-500" />
                   <span>
                     {isArabic
-                      ? `الاسترداد مغلق (الحالة الحالية: ${currentWorkflow}) — تم قبول الطلب أو استلامه`
-                      : `Refund locked (Status: ${currentWorkflow}) — Order already accepted or fulfilled`}
+                      ? `الإلغاء مغلق (الحالة الحالية: ${currentWorkflow}) — تم قبول الطلب أو إكماله`
+                      : `Cancellation locked (Status: ${currentWorkflow}) — Order already accepted or completed`}
                   </span>
                 </div>
               )}

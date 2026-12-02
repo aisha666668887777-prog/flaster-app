@@ -29,7 +29,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        (request.auth.token.email == 'aisha666668887777@gmail.com' && request.auth.token.email_verified == true) ||
+        (request.auth.token.email in ['aisha666668887777@gmail.com', 'flaster.ae@gmail.com'] && request.auth.token.email_verified == true) ||
         request.auth.token.role in ['super_admin', 'ops_admin', 'founder_admin'] ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -195,20 +195,58 @@ service cloud.firestore {
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
+    // Strictly public storefront fields ONLY — private business/financial fields are forbidden in /merchants
     function isValidMerchant(data) {
-      return data.keys().hasAll(['id', 'name', 'nameAr', 'commissionPercent', 'isVerified', 'updatedAt']) &&
+      return data.keys().hasAll(['id', 'name', 'nameAr', 'isVerified', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'username', 'disabled', 'name', 'nameAr', 'category', 'neighborhood', 'neighborhoodAr',
-          'commissionPercent', 'subscriptionTier', 'subscriptionStatus', 'subscriptionStartedAt',
-          'subscriptionRenewsAt', 'autoRenew', 'lastSubscriptionPaymentId', 'lastSubscriptionAmountAed',
-          'subscriptionPaymentProvider', 'isOpen', 'offersDelivery', 'isVerified', 'totalSalesFils', 'totalSalesAed',
-          'activeListingsCount', 'rating', 'phone', 'notificationEmail', 'pushEnabled', 'pushSubscriptionCount',
-          'iban', 'lat', 'lng', 'address', 'addressAr', 'avatar', 'updatedAt'
+          'id', 'name', 'nameAr', 'category', 'neighborhood', 'neighborhoodAr',
+          'isOpen', 'offersDelivery', 'isVerified', 'isSpotlight',
+          'activeListingsCount', 'rating', 'lat', 'lng', 'address', 'addressAr', 'avatar', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 160 &&
-        data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100 &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 64)) &&
+        (!('neighborhood' in data) || (data.neighborhood is string && data.neighborhood.size() <= 120)) &&
+        (!('neighborhoodAr' in data) || (data.neighborhoodAr is string && data.neighborhoodAr.size() <= 120)) &&
+        (!('isOpen' in data) || data.isOpen is bool) &&
+        (!('offersDelivery' in data) || data.offersDelivery is bool) &&
+        (!('isSpotlight' in data) || data.isSpotlight is bool) &&
+        (!('activeListingsCount' in data) || (data.activeListingsCount is int && data.activeListingsCount >= 0)) &&
+        (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
+        (!('lat' in data) || data.lat is number) &&
+        (!('lng' in data) || data.lng is number) &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+        (!('addressAr' in data) || (data.addressAr is string && data.addressAr.size() <= 240)) &&
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 1000)) &&
+        data.isVerified is bool &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // Strictly private restaurant business, payout, contact, and subscription fields in /merchants_private/{merchantId}
+    function isValidMerchantPrivate(data, merchantId) {
+      return data.keys().hasAll(['merchantId', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'merchantId', 'ownerUid', 'username', 'disabled', 'phone', 'contactPhone',
+          'notificationEmail', 'iban', 'tradeLicenseNumber',
+          'commissionPercent', 'commissionRatePercent', 'totalSalesFils', 'totalSalesAed',
+          'subscriptionTier', 'subscriptionStatus', 'subscriptionStartedAt', 'subscriptionRenewsAt',
+          'autoRenew', 'lastSubscriptionPaymentId', 'lastSubscriptionAmountAed', 'subscriptionPaymentProvider',
+          'pushEnabled', 'pushSubscriptionCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.merchantId == merchantId &&
+        (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128)) &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 80)) &&
+        (!('disabled' in data) || data.disabled is bool) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+        (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 32)) &&
+        (!('notificationEmail' in data) || (data.notificationEmail is string && data.notificationEmail.size() <= 200)) &&
+        (!('iban' in data) || (data.iban is string && data.iban.size() <= 64)) &&
+        (!('tradeLicenseNumber' in data) || (data.tradeLicenseNumber is string && data.tradeLicenseNumber.size() <= 120)) &&
+        (!('commissionPercent' in data) || (data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100)) &&
+        (!('commissionRatePercent' in data) || (data.commissionRatePercent is number && data.commissionRatePercent >= 0 && data.commissionRatePercent <= 100)) &&
+        (!('totalSalesFils' in data) || (data.totalSalesFils is number && data.totalSalesFils >= 0)) &&
+        (!('totalSalesAed' in data) || (data.totalSalesAed is number && data.totalSalesAed >= 0)) &&
         (!('subscriptionTier' in data) || data.subscriptionTier in ['normal', 'pro', 'max', 'custom']) &&
         (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'pending', 'cancelled', 'expired']) &&
         (!('subscriptionStartedAt' in data) || (data.subscriptionStartedAt is string && data.subscriptionStartedAt.size() <= 64)) &&
@@ -217,12 +255,9 @@ service cloud.firestore {
         (!('lastSubscriptionPaymentId' in data) || (data.lastSubscriptionPaymentId is string && data.lastSubscriptionPaymentId.size() <= 160)) &&
         (!('lastSubscriptionAmountAed' in data) || (data.lastSubscriptionAmountAed is number && data.lastSubscriptionAmountAed >= 0)) &&
         (!('subscriptionPaymentProvider' in data) || data.subscriptionPaymentProvider in ['ziina', 'stripe', 'sandbox', 'admin']) &&
-        (!('isOpen' in data) || data.isOpen is bool) &&
-        (!('offersDelivery' in data) || data.offersDelivery is bool) &&
-        (!('notificationEmail' in data) || (data.notificationEmail is string && data.notificationEmail.size() <= 200)) &&
         (!('pushEnabled' in data) || data.pushEnabled is bool) &&
         (!('pushSubscriptionCount' in data) || (data.pushSubscriptionCount is int && data.pushSubscriptionCount >= 0 && data.pushSubscriptionCount <= 100)) &&
-        data.isVerified is bool &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
@@ -272,6 +307,72 @@ service cloud.firestore {
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         data.role in ['super_admin', 'ops_admin'] &&
         data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidTransactionLedgerEntry(data) {
+      return data.keys().hasAll([
+          'orderId', 'merchantId', 'subtotalFils', 'pointsDiscountFils',
+          'commissionRatePercent', 'platformCommissionFils', 'orderStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'orderId', 'invoiceNumber', 'customerId', 'merchantId', 'merchantName',
+          'subtotalFils', 'serviceFeeFils', 'deliveryFeeFils', 'pointsDiscountFils', 'vatFils',
+          'totalCustomerPaidFils', 'commissionRatePercent', 'platformCommissionFils',
+          'merchantNetEarningsFils', 'merchantOwesPlatformFils', 'platformOwesMerchantFils',
+          'paymentMethod', 'orderStatus', 'completedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128 &&
+        (!('invoiceNumber' in data) || (data.invoiceNumber is string && data.invoiceNumber.size() <= 64)) &&
+        (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+        data.merchantId is string && data.merchantId.size() >= 1 && data.merchantId.size() <= 128 &&
+        (!('merchantName' in data) || (data.merchantName is string && data.merchantName.size() <= 160)) &&
+        data.subtotalFils is int && data.subtotalFils >= 0 &&
+        (!('serviceFeeFils' in data) || (data.serviceFeeFils is int && data.serviceFeeFils >= 0)) &&
+        (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils == 0)) &&
+        data.pointsDiscountFils is int && data.pointsDiscountFils >= 0 &&
+        (!('vatFils' in data) || (data.vatFils is int && data.vatFils >= 0)) &&
+        (!('totalCustomerPaidFils' in data) || (data.totalCustomerPaidFils is int && data.totalCustomerPaidFils >= 0)) &&
+        data.commissionRatePercent is number && data.commissionRatePercent >= 0 && data.commissionRatePercent <= 100 &&
+        data.platformCommissionFils is int && data.platformCommissionFils >= 0 &&
+        (!('merchantNetEarningsFils' in data) || (data.merchantNetEarningsFils is int && data.merchantNetEarningsFils >= 0)) &&
+        (!('merchantOwesPlatformFils' in data) || (data.merchantOwesPlatformFils is int && data.merchantOwesPlatformFils >= 0)) &&
+        (!('platformOwesMerchantFils' in data) || (data.platformOwesMerchantFils is int && data.platformOwesMerchantFils >= 0)) &&
+        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 64)) &&
+        data.orderStatus in ['placed', 'accepted', 'preparing', 'ready', 'picked_up', 'delivered', 'completed', 'cancelled'] &&
+        (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64)) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidMonthlyInvoice(data, invoiceId) {
+      return data.keys().hasAll([
+          'id', 'month', 'merchantId', 'status', 'ordersCount', 'grossSalesFils',
+          'commissionRatePercent', 'grossCommissionFils', 'pointsDiscountFils',
+          'netAmountDueFils', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'month', 'merchantId', 'merchantName', 'status', 'ordersCount',
+          'grossSalesFils', 'commissionRatePercent', 'grossCommissionFils',
+          'pointsDiscountFils', 'netAmountDueFils', 'invoicedAt', 'paidAt',
+          'note', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == invoiceId &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.merchantId is string && data.merchantId.size() >= 1 && data.merchantId.size() <= 128 &&
+        (!('merchantName' in data) || (data.merchantName is string && data.merchantName.size() <= 160)) &&
+        data.status in ['pending', 'invoiced', 'paid'] &&
+        data.ordersCount is int && data.ordersCount >= 0 &&
+        data.grossSalesFils is int && data.grossSalesFils >= 0 &&
+        data.commissionRatePercent is number && data.commissionRatePercent >= 0 && data.commissionRatePercent <= 100 &&
+        data.grossCommissionFils is int && data.grossCommissionFils >= 0 &&
+        data.pointsDiscountFils is int && data.pointsDiscountFils >= 0 &&
+        data.netAmountDueFils is int &&
+        (!('invoicedAt' in data) || (data.invoicedAt is string && data.invoicedAt.size() <= 64)) &&
+        (!('paidAt' in data) || (data.paidAt is string && data.paidAt.size() <= 64)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 200 &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt is string && data.updatedAt.size() <= 64;
     }
 
     // 4. Collection Rules
@@ -430,30 +531,42 @@ service cloud.firestore {
       allow delete: if isValidId(itemId) && isAdmin();
     }
 
-    // Merchants & Commissions: Strictly only Admins can create/delete or change commissions/verification
+    // Merchants (Public Storefront Directory ONLY): Zero private financial/contact fields allowed
     match /merchants/{merchantId} {
       allow get: if isValidId(merchantId);
       allow list: if resource.data.isVerified in [true, false];
       allow create: if isValidId(merchantId) && isAdmin() && isValidMerchant(incoming());
-      allow update: if isValidId(merchantId) && isValidMerchant(incoming()) && (
-        isAdmin() ||
+      allow update: if isValidId(merchantId) && (
+        (isAdmin() && isValidMerchant(incoming())) ||
         ((isMerchantFor(merchantId) || isMerchantDocOwner(merchantId)) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'isOpen', 'offersDelivery', 'notificationEmail', 'pushEnabled', 'pushSubscriptionCount', 'updatedAt'
+            'isOpen', 'offersDelivery', 'updatedAt'
           ]) &&
           (!('isOpen' in incoming()) || incoming().isOpen is bool) &&
           (!('offersDelivery' in incoming()) || incoming().offersDelivery is bool) &&
-          (!('notificationEmail' in incoming()) || (incoming().notificationEmail is string && incoming().notificationEmail.size() <= 200)) &&
-          (!('pushEnabled' in incoming()) || incoming().pushEnabled is bool) &&
-          (!('pushSubscriptionCount' in incoming()) || (incoming().pushSubscriptionCount is int && incoming().pushSubscriptionCount >= 0 && incoming().pushSubscriptionCount <= 100)))
+          incoming().updatedAt is string && incoming().updatedAt.size() <= 64)
       );
       allow delete: if isValidId(merchantId) && isAdmin();
     }
 
-    // Private Merchant Metadata (IBAN, Owner UID): Only owning Merchant or Admin
+    // Private Merchant Metadata (IBAN, phone, notificationEmail, username, commission, sales, subscriptions):
+    // Strictly Admin or owning Merchant ONLY
     match /merchants_private/{merchantId} {
-      allow get: if isValidId(merchantId) && (isAdmin() || isMerchantFor(merchantId) || (isSignedIn() && resource.data.ownerUid == request.auth.uid));
-      allow list, write: if isAdmin();
+      allow get: if isValidId(merchantId) && (
+        isAdmin() ||
+        isMerchantFor(merchantId) ||
+        (isSignedIn() && resource.data.ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidId(merchantId) && isAdmin() && isValidMerchantPrivate(incoming(), merchantId);
+      allow update: if isValidId(merchantId) && isValidMerchantPrivate(incoming(), merchantId) && (
+        isAdmin() ||
+        ((isMerchantFor(merchantId) || (isSignedIn() && existing().ownerUid == request.auth.uid)) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'notificationEmail', 'pushEnabled', 'pushSubscriptionCount', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(merchantId) && isAdmin();
     }
 
     // Commission Audit Logs: Strictly only Founders Admins can read/create; immutable once written
@@ -517,6 +630,69 @@ service cloud.firestore {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
       allow write: if false;
+    }
+
+    // Persistent Order Financial Transaction Ledger:
+    // - Admins have full access
+    // - Owning merchant can read their own entries and update orderStatus on non-terminal orders
+    // - Authenticated customer can read their own entry, create initial 'placed' entry, or mark 'cancelled' while 'placed'
+    match /transaction_ledger/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId) ||
+        isMerchantDocOwner(resource.data.merchantId) ||
+        resource.data.customerId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId)
+      );
+      allow create: if isValidId(orderId) && isSignedIn() && isValidTransactionLedgerEntry(incoming()) && (
+        isAdmin() ||
+        (incoming().orderId == orderId &&
+         incoming().customerId == request.auth.uid &&
+         incoming().orderStatus == 'placed')
+      );
+      allow update: if isValidId(orderId) && isValidTransactionLedgerEntry(incoming()) && (
+        isAdmin() ||
+        ((isMerchantFor(existing().merchantId) || isMerchantDocOwner(existing().merchantId)) &&
+         !(existing().orderStatus in ['completed', 'cancelled']) &&
+         incoming().orderId == existing().orderId &&
+         incoming().merchantId == existing().merchantId &&
+         incoming().subtotalFils == existing().subtotalFils &&
+         incoming().pointsDiscountFils == existing().pointsDiscountFils &&
+         incoming().platformCommissionFils == existing().platformCommissionFils &&
+         incoming().createdAt == existing().createdAt &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'completedAt', 'updatedAt'])) ||
+        (isSignedIn() &&
+         existing().customerId == request.auth.uid &&
+         existing().orderStatus == 'placed' &&
+         incoming().orderStatus == 'cancelled' &&
+         incoming().orderId == existing().orderId &&
+         incoming().merchantId == existing().merchantId &&
+         incoming().subtotalFils == existing().subtotalFils &&
+         incoming().pointsDiscountFils == existing().pointsDiscountFils &&
+         incoming().platformCommissionFils == existing().platformCommissionFils &&
+         incoming().createdAt == existing().createdAt &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt']))
+      );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Monthly Restaurant Commission Invoices: Admin full CRUD; owning merchant read-only
+    match /monthly_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId) ||
+        isMerchantDocOwner(resource.data.merchantId)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        isMerchantFor(resource.data.merchantId)
+      );
+      allow create: if isValidId(invoiceId) && isAdmin() && isValidMonthlyInvoice(incoming(), invoiceId);
+      allow update: if isValidId(invoiceId) && isAdmin() && isValidMonthlyInvoice(incoming(), invoiceId);
+      allow delete: if isValidId(invoiceId) && isAdmin();
     }
 
     // Server-Only Security Collections (Never directly readable/writable from client browsers)

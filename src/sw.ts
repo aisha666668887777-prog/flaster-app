@@ -1,5 +1,5 @@
-import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
-import { NavigationRoute, registerRoute } from 'workbox-routing';
+import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
+import { registerRoute } from 'workbox-routing';
 import { CacheFirst, NetworkOnly, StaleWhileRevalidate } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
@@ -42,27 +42,78 @@ declare const self: SwGlobalScopeLike;
 const swSelf = self;
 
 cleanupOutdatedCaches();
+// Precache ONLY hashed JS/CSS build assets and static icons (never index.html, manifest, or APIs)
 precacheAndRoute(self.__WB_MANIFEST || []);
 
-// Activate updated service workers promptly
-swSelf.addEventListener('install', () => {
-  void swSelf.skipWaiting();
+/**
+ * Controlled PWA Update Activation:
+ * Do NOT skipWaiting() automatically inside install so we never interrupt checkout or active forms.
+ * Activate immediately when the user taps "Update" in the update banner (SKIP_WAITING message).
+ */
+swSelf.addEventListener('message', (event: { data?: { type?: string } }) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    void swSelf.skipWaiting();
+  }
 });
 
 swSelf.addEventListener('activate', (event: { waitUntil: (p: Promise<unknown>) => void }) => {
-  event.waitUntil(swSelf.clients.claim());
+  event.waitUntil(
+    (async () => {
+      cleanupOutdatedCaches();
+      await swSelf.clients.claim();
+    })()
+  );
 });
 
-// Never cache live backend API routes
-registerRoute(({ url }) => url.pathname.startsWith('/api/'), new NetworkOnly());
-
-// Never cache Firebase Auth or Firestore live API calls
+// 1. NEVER cache any request carrying authentication headers (Bearer tokens or portal tokens)
 registerRoute(
-  /^https:\/\/(firestore|identitytoolkit|securetoken)\.googleapis\.com\/.*/i,
+  ({ request }) =>
+    request.headers.has('authorization') || request.headers.has('x-portal-token'),
   new NetworkOnly()
 );
 
-// Same-origin images & icons: fast load with background refresh
+// 2. NEVER cache live backend API routes
+registerRoute(({ url }) => url.pathname.startsWith('/api/'), new NetworkOnly());
+
+// 3. NEVER cache index.html, HTML navigations, service worker, manifest, or version.json
+registerRoute(
+  ({ request, url }) =>
+    request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname === '/index.html' ||
+    url.pathname === '/sw.js' ||
+    url.pathname === '/manifest.json' ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname === '/version.json',
+  new NetworkOnly()
+);
+
+// 4. NEVER cache Firebase Auth, Firestore, Google Accounts, or Installations live calls
+registerRoute(
+  /^https:\/\/(firestore|identitytoolkit|securetoken|firebaseinstallations)\.googleapis\.com\/.*/i,
+  new NetworkOnly()
+);
+registerRoute(
+  /^https:\/\/(accounts\.google\.com|.*\.firebaseio\.com|.*\.firebaseapp\.com)\/.*/i,
+  new NetworkOnly()
+);
+
+// 5. Long-term immutable cache for hashed JS/CSS build assets under /assets/
+registerRoute(
+  ({ request, url }) =>
+    url.origin === swSelf.location.origin &&
+    url.pathname.startsWith('/assets/') &&
+    (request.destination === 'script' || request.destination === 'style'),
+  new CacheFirst({
+    cacheName: 'flaster-hashed-assets-cache',
+    plugins: [
+      new ExpirationPlugin({ maxEntries: 60, maxAgeSeconds: 60 * 60 * 24 * 365 }),
+      new CacheableResponsePlugin({ statuses: [200] }),
+    ],
+  })
+);
+
+// 6. Same-origin images & icons: fast load with background refresh
 registerRoute(
   ({ request, url }) => request.destination === 'image' && url.origin === swSelf.location.origin,
   new StaleWhileRevalidate({
@@ -74,7 +125,7 @@ registerRoute(
   })
 );
 
-// Google Fonts caching
+// 7. Google Fonts caching
 registerRoute(
   /^https:\/\/fonts\.googleapis\.com\/.*/i,
   new CacheFirst({
@@ -97,28 +148,11 @@ registerRoute(
   })
 );
 
-// SPA Navigation fallback for offline resilience (excluding API & verification paths)
-try {
-  const navHandler = createHandlerBoundToURL('/index.html');
-  registerRoute(
-    new NavigationRoute(navHandler, {
-      denylist: [
-        /^\/__cookie_check/,
-        /^\/api\//,
-        /^\/sitemap\.xml/,
-        /^\/robots\.txt/,
-        /^\/google.*\.html/,
-      ],
-    })
-  );
-} catch {
-  // In dev mode without precached /index.html, let normal navigation pass through
-}
-
 /**
  * Web Push Notification Handler (Restaurant New Order Alerts)
- * Displays an OS-level notification with sound/vibration even when the browser tab is closed,
- * and notifies any open restaurant dashboard windows to play the live order chime.
+ * Preserved across all Service Worker updates — displays OS-level notification
+ * with sound/vibration even when the browser tab is closed, and notifies open
+ * restaurant dashboard windows to play the live order chime.
  */
 swSelf.addEventListener('push', (event: PushEventLike) => {
   let payload: {

@@ -251,8 +251,8 @@ export async function requestOrderRefundOnBackend(
       orderId: payload.orderId,
       refundStatus: 'rejected',
       error: errorMsg,
-      messageAr: 'تعذر الاتصال بالخادم للتحقق من طلب الاسترداد.',
-      messageEn: 'Failed to reach server to validate refund request.',
+      messageAr: 'تعذر الاتصال بالخادم للتحقق من طلب الإلغاء.',
+      messageEn: 'Failed to reach server to validate order cancellation.',
     };
   }
 }

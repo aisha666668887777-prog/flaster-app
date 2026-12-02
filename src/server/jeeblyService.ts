@@ -15,6 +15,8 @@ export interface JeeblyDeliveryTaskRequest {
     lat?: number;
     lng?: number;
   };
+  customerId?: string;
+  customerEmail?: string;
   customerName: string;
   customerPhone: string;
   deliveryAddress: {
@@ -49,6 +51,9 @@ export interface JeeblyDeliveryTaskResponse {
   success: boolean;
   trackingId: string; // e.g. "JB-RAK-72910"
   orderId: string;
+  merchantId?: string;
+  customerId?: string;
+  customerEmail?: string;
   status: JeeblyDeliveryStatus;
   driver?: {
     name: string;
@@ -82,6 +87,9 @@ export async function createJeeblyDeliveryTask(req: JeeblyDeliveryTaskRequest): 
     success: true,
     trackingId,
     orderId: req.orderId,
+    merchantId: req.merchantId,
+    customerId: req.customerId,
+    customerEmail: req.customerEmail,
     status: 'ASSIGNED',
     driver: {
       name: `سائق توصيل ${req.merchantName}`,

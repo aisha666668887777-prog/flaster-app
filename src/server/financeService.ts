@@ -20,14 +20,21 @@ import {
 import fs from 'fs';
 import path from 'path';
 import { INITIAL_MERCHANT_PARTNERS } from '../data/mockData.ts';
-import type { CommissionAuditLog, MerchantPartner } from '../types/index.ts';
+import type {
+  CommissionAuditLog,
+  MerchantPartner,
+  MonthlyInvoiceRecord,
+  TransactionLedgerEntry,
+} from '../types/index.ts';
 
 const NOTIFICATION_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export interface TransactionFinancialBreakdown {
   orderId: string;
   invoiceNumber: string;
+  customerId?: string;
   merchantId: string;
+  merchantName?: string;
   subtotalFils: number;
   serviceFeeFils: number;
   deliveryFeeFils: number;
@@ -36,33 +43,38 @@ export interface TransactionFinancialBreakdown {
   commissionRatePercent: number;
   platformCommissionFils: number;
   merchantNetPayoutFils: number;
+  merchantNetEarningsFils: number;
+  merchantOwesPlatformFils: number;
+  platformOwesMerchantFils: number;
   logisticsPayoutFils: number;
   platformLoyaltyFundedFils: number;
+  pointsDiscountFils: number;
   paymentMethod: 'apple_pay' | 'credit_card' | 'pickup_cash' | string;
   isCashPayment: boolean;
+  orderStatus: string;
+  completedAt?: string;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface MerchantSettlementStatement {
   merchantId: string;
   merchantName: string;
   statementPeriod: string;
-  settlementFrequency: 'WEEKLY_SUNDAY_DISBURSEMENT';
+  settlementFrequency: 'MONTHLY_COMMISSION_INVOICE';
   totalOrdersCount: number;
-  electronicOrdersCount: number;
-  cashOrdersCount: number;
+  completedOrdersCount: number;
   grossSalesFils: number;
   grossSalesAed: number;
-  electronicSalesAed: number;
-  cashSalesAed: number;
   totalPlatformCommissionFils: number;
   totalPlatformCommissionAed: number;
-  cashRetainedByMerchantAed: number;
-  netBankTransferPayableFils: number;
-  netBankTransferPayableAed: number;
-  bankName: string;
-  bankIban: string;
-  settlementStatus: 'READY_FOR_DISBURSEMENT' | 'PROCESSED' | 'TRANSFERRED';
+  totalPointsDiscountFils: number;
+  totalPointsDiscountAed: number;
+  netCommissionDueToFlasterFils: number;
+  netCommissionDueToFlasterAed: number;
+  flasterOwesMerchantFils: number;
+  flasterOwesMerchantAed: number;
+  settlementStatus: 'MONTHLY_INVOICE_PENDING' | 'INVOICED' | 'PAID';
   generatedAt: string;
 }
 
@@ -155,44 +167,155 @@ void (async () => {
         ...(plansCheck?.valid && plansCheck.plans ? { subscriptionPlans: plansCheck.plans } : {}),
       };
     }
-    const merchantsSnap = await adminDb.collection('merchants').get();
+    const [merchantsSnap, privateSnap] = await Promise.all([
+      adminDb.collection('merchants').get(),
+      adminDb.collection('merchants_private').get().catch(() => null),
+    ]);
+    const privateById = new Map<string, Record<string, unknown>>();
+    if (privateSnap) {
+      privateSnap.forEach((docSnap: any) => {
+        const pData = docSnap.data() as Record<string, unknown>;
+        const id = (typeof pData?.merchantId === 'string' && pData.merchantId) || docSnap.id;
+        privateById.set(id, pData);
+      });
+    }
     merchantsSnap.forEach((docSnap: any) => {
-      const data = docSnap.data() as Partial<MerchantPartner>;
-      if (data && (data.id || docSnap.id)) {
-        const id = data.id || docSnap.id;
+      const pub = docSnap.data() as Partial<MerchantPartner>;
+      if (pub && (pub.id || docSnap.id)) {
+        const id = pub.id || docSnap.id;
+        const priv = (privateById.get(id) || {}) as Partial<MerchantPartner>;
+        const resolvedTier = priv.subscriptionTier ?? pub.subscriptionTier;
+        const resolvedDisabled =
+          typeof priv.disabled === 'boolean'
+            ? priv.disabled
+            : typeof pub.disabled === 'boolean'
+              ? pub.disabled
+              : false;
         merchantCommissionsMap.set(id, {
           id,
-          name: data.name || id,
-          nameAr: data.nameAr || data.name || id,
-          category: (data.category as MerchantPartner['category']) || 'restaurants_cafeterias',
-          neighborhood: data.neighborhood || 'Ras Al Khaimah',
-          neighborhoodAr: data.neighborhoodAr || 'رأس الخيمة',
-          commissionPercent: typeof data.commissionPercent === 'number' ? data.commissionPercent : currentPlatformSettings.defaultCommissionPercent,
-          subscriptionTier: data.subscriptionTier,
-          subscriptionStatus: data.subscriptionStatus,
-          subscriptionStartedAt: data.subscriptionStartedAt,
-          subscriptionRenewsAt: data.subscriptionRenewsAt,
-          autoRenew: typeof data.autoRenew === 'boolean' ? data.autoRenew : undefined,
-          lastSubscriptionPaymentId: data.lastSubscriptionPaymentId,
+          username: priv.username ?? pub.username,
+          disabled: resolvedDisabled,
+          name: pub.name || id,
+          nameAr: pub.nameAr || pub.name || id,
+          category: (pub.category as MerchantPartner['category']) || 'restaurants_cafeterias',
+          neighborhood: pub.neighborhood || 'Ras Al Khaimah',
+          neighborhoodAr: pub.neighborhoodAr || 'رأس الخيمة',
+          commissionPercent:
+            typeof priv.commissionPercent === 'number'
+              ? priv.commissionPercent
+              : typeof pub.commissionPercent === 'number'
+                ? pub.commissionPercent
+                : currentPlatformSettings.defaultCommissionPercent,
+          subscriptionTier: resolvedTier,
+          subscriptionStatus: priv.subscriptionStatus ?? pub.subscriptionStatus,
+          subscriptionStartedAt: priv.subscriptionStartedAt ?? pub.subscriptionStartedAt,
+          subscriptionRenewsAt: priv.subscriptionRenewsAt ?? pub.subscriptionRenewsAt,
+          autoRenew:
+            typeof priv.autoRenew === 'boolean'
+              ? priv.autoRenew
+              : typeof pub.autoRenew === 'boolean'
+                ? pub.autoRenew
+                : undefined,
+          lastSubscriptionPaymentId:
+            priv.lastSubscriptionPaymentId ?? pub.lastSubscriptionPaymentId,
           lastSubscriptionAmountAed:
-            typeof data.lastSubscriptionAmountAed === 'number' ? data.lastSubscriptionAmountAed : undefined,
-          subscriptionPaymentProvider: data.subscriptionPaymentProvider,
-          isOpen: data.isOpen !== false,
-          offersDelivery: Boolean(data.offersDelivery ?? false),
-          isVerified: Boolean(data.isVerified ?? true),
-          totalSalesAed: data.totalSalesAed || 0,
-          activeListingsCount: data.activeListingsCount || 0,
-          rating: data.rating || 4.9,
-          phone: data.phone,
+            typeof priv.lastSubscriptionAmountAed === 'number'
+              ? priv.lastSubscriptionAmountAed
+              : typeof pub.lastSubscriptionAmountAed === 'number'
+                ? pub.lastSubscriptionAmountAed
+                : undefined,
+          subscriptionPaymentProvider:
+            priv.subscriptionPaymentProvider ?? pub.subscriptionPaymentProvider,
+          isOpen: pub.isOpen !== false,
+          offersDelivery: Boolean(pub.offersDelivery ?? false),
+          isVerified: Boolean(pub.isVerified ?? true),
+          isSpotlight: Boolean(
+            pub.isSpotlight ?? (resolvedTier === 'max' && !resolvedDisabled)
+          ),
+          totalSalesAed:
+            typeof priv.totalSalesAed === 'number'
+              ? priv.totalSalesAed
+              : pub.totalSalesAed || 0,
+          totalSalesFils:
+            typeof priv.totalSalesFils === 'number'
+              ? priv.totalSalesFils
+              : pub.totalSalesFils,
+          activeListingsCount: pub.activeListingsCount || 0,
+          rating: pub.rating || 4.9,
+          phone: priv.phone ?? pub.phone,
           notificationEmail:
-            typeof data.notificationEmail === 'string' ? data.notificationEmail : undefined,
-          pushEnabled: Boolean(data.pushEnabled ?? false),
+            typeof priv.notificationEmail === 'string'
+              ? priv.notificationEmail
+              : typeof pub.notificationEmail === 'string'
+                ? pub.notificationEmail
+                : undefined,
+          pushEnabled: Boolean(priv.pushEnabled ?? pub.pushEnabled ?? false),
           pushSubscriptionCount:
-            typeof data.pushSubscriptionCount === 'number' ? data.pushSubscriptionCount : 0,
-          iban: data.iban,
+            typeof priv.pushSubscriptionCount === 'number'
+              ? priv.pushSubscriptionCount
+              : typeof pub.pushSubscriptionCount === 'number'
+                ? pub.pushSubscriptionCount
+                : 0,
+          iban: priv.iban ?? pub.iban,
+          lat: typeof pub.lat === 'number' ? pub.lat : undefined,
+          lng: typeof pub.lng === 'number' ? pub.lng : undefined,
+          address: pub.address,
+          addressAr: pub.addressAr,
+          avatar: pub.avatar,
         });
       }
     });
+    // Hydrate persisted transaction_ledger and monthly_invoices from Firestore
+    const [ledgerSnap, invoicesSnap] = await Promise.all([
+      adminDb.collection('transaction_ledger').get().catch(() => null),
+      adminDb.collection('monthly_invoices').get().catch(() => null),
+    ]);
+    if (ledgerSnap) {
+      ledgerSnap.forEach((docSnap: any) => {
+        const d = docSnap.data() as Partial<TransactionFinancialBreakdown>;
+        const id = d.orderId || docSnap.id;
+        if (id && d.merchantId) {
+          transactionLedgerMap.set(id, {
+            orderId: id,
+            invoiceNumber: d.invoiceNumber || '',
+            customerId: d.customerId,
+            merchantId: d.merchantId,
+            merchantName: d.merchantName,
+            subtotalFils: Math.round(d.subtotalFils || 0),
+            serviceFeeFils: Math.round(d.serviceFeeFils || 0),
+            deliveryFeeFils: 0,
+            vatFils: Math.round(d.vatFils || 0),
+            totalCustomerPaidFils: Math.round(d.totalCustomerPaidFils || 0),
+            commissionRatePercent: Number(d.commissionRatePercent ?? currentPlatformSettings.defaultCommissionPercent),
+            platformCommissionFils: Math.round(d.platformCommissionFils || 0),
+            merchantNetPayoutFils: Math.round(d.merchantNetEarningsFils ?? d.merchantNetPayoutFils ?? 0),
+            merchantNetEarningsFils: Math.round(d.merchantNetEarningsFils ?? d.merchantNetPayoutFils ?? 0),
+            merchantOwesPlatformFils: Math.round(d.merchantOwesPlatformFils || 0),
+            platformOwesMerchantFils: Math.round(d.platformOwesMerchantFils || 0),
+            logisticsPayoutFils: 0,
+            platformLoyaltyFundedFils: Math.round(d.pointsDiscountFils ?? d.platformLoyaltyFundedFils ?? 0),
+            pointsDiscountFils: Math.round(d.pointsDiscountFils ?? d.platformLoyaltyFundedFils ?? 0),
+            paymentMethod: d.paymentMethod || 'pickup_cash',
+            isCashPayment: true,
+            orderStatus: d.orderStatus || 'placed',
+            completedAt: d.completedAt,
+            createdAt: d.createdAt || new Date().toISOString(),
+            updatedAt: d.updatedAt || d.createdAt || new Date().toISOString(),
+          });
+        }
+      });
+    }
+    if (invoicesSnap) {
+      invoicesSnap.forEach((docSnap: any) => {
+        const inv = docSnap.data() as MonthlyInvoiceRecord;
+        const id = inv?.id || docSnap.id;
+        if (id && inv?.month && inv?.merchantId) {
+          monthlyInvoicesMap.set(id, { ...inv, id });
+        }
+      });
+    }
+    // Best-effort server-side privacy migration on boot (no-op if already migrated or Admin SDK read-only)
+    void migrateLegacyMerchantPrivateFieldsOnServer();
   } catch {
     // Firestore Admin unavailable locally; memory state remains active
   }
@@ -206,8 +329,11 @@ const merchantCommissionsMap = new Map<string, MerchantPartner>(
 // Commission change audit logs synced with Firestore
 const commissionAuditLogs: CommissionAuditLog[] = [];
 
-// Transaction ledger synced with Firestore (clean slate for production)
-const transactionLedger: TransactionFinancialBreakdown[] = [];
+// Firestore-backed transaction ledger mirror (keyed by orderId)
+const transactionLedgerMap = new Map<string, TransactionFinancialBreakdown>();
+
+// Firestore-backed monthly commission invoice records (keyed by "${month}_${merchantId}")
+const monthlyInvoicesMap = new Map<string, MonthlyInvoiceRecord>();
 
 export function getPlatformSettings(): PlatformSettings {
   return { ...currentPlatformSettings };
@@ -330,11 +456,12 @@ export async function updateMerchantCommissionRate(params: {
 
   try {
     await adminDb
-      .collection('merchants')
+      .collection('merchants_private')
       .doc(merchantId)
       .set(
         {
-          ...updatedMerchant,
+          merchantId,
+          commissionPercent: newValue,
           updatedAt: nowIso,
         },
         { merge: true }
@@ -357,6 +484,227 @@ export function getCommissionAuditLogs(): CommissionAuditLog[] {
 
 export function getAllMerchantPartners(): MerchantPartner[] {
   return Array.from(merchantCommissionsMap.values());
+}
+
+export async function getMerchantPartnerById(merchantId: string): Promise<MerchantPartner | null> {
+  if (!merchantId) return null;
+  const cached = merchantCommissionsMap.get(merchantId);
+  try {
+    const [pubSnap, privSnap] = await Promise.all([
+      adminDb.collection('merchants').doc(merchantId).get().catch(() => null),
+      adminDb.collection('merchants_private').doc(merchantId).get().catch(() => null),
+    ]);
+    const pub = pubSnap?.exists ? (pubSnap.data() as Partial<MerchantPartner>) : {};
+    const priv = privSnap?.exists ? (privSnap.data() as Partial<MerchantPartner>) : {};
+    if (pubSnap?.exists || privSnap?.exists) {
+      const merged: MerchantPartner = {
+        id: merchantId,
+        name: pub.name || cached?.name || merchantId,
+        nameAr: pub.nameAr || cached?.nameAr || pub.name || merchantId,
+        category: (pub.category || cached?.category || 'restaurants_cafeterias') as MerchantPartner['category'],
+        neighborhood: pub.neighborhood || cached?.neighborhood || 'Ras Al Khaimah',
+        neighborhoodAr: pub.neighborhoodAr || cached?.neighborhoodAr || 'رأس الخيمة',
+        isOpen: pub.isOpen !== undefined ? pub.isOpen !== false : (cached?.isOpen !== false),
+        offersDelivery: Boolean(pub.offersDelivery ?? cached?.offersDelivery ?? false),
+        isVerified: Boolean(pub.isVerified ?? cached?.isVerified ?? true),
+        isSpotlight: Boolean(
+          pub.isSpotlight ??
+            cached?.isSpotlight ??
+            ((priv.subscriptionTier ?? cached?.subscriptionTier) === 'max' && !(priv.disabled ?? cached?.disabled))
+        ),
+        activeListingsCount: pub.activeListingsCount ?? cached?.activeListingsCount ?? 0,
+        rating: pub.rating ?? cached?.rating ?? 4.9,
+        lat: pub.lat ?? cached?.lat,
+        lng: pub.lng ?? cached?.lng,
+        address: pub.address ?? cached?.address,
+        addressAr: pub.addressAr ?? cached?.addressAr,
+        avatar: pub.avatar ?? cached?.avatar,
+        username: priv.username ?? cached?.username,
+        disabled: priv.disabled !== undefined ? priv.disabled : cached?.disabled,
+        phone: priv.phone ?? cached?.phone,
+        notificationEmail:
+          priv.notificationEmail !== undefined ? priv.notificationEmail : cached?.notificationEmail,
+        iban: priv.iban ?? cached?.iban,
+        commissionPercent:
+          typeof priv.commissionPercent === 'number'
+            ? priv.commissionPercent
+            : cached?.commissionPercent ?? currentPlatformSettings.defaultCommissionPercent,
+        totalSalesAed:
+          typeof priv.totalSalesAed === 'number' ? priv.totalSalesAed : cached?.totalSalesAed ?? 0,
+        totalSalesFils:
+          typeof priv.totalSalesFils === 'number' ? priv.totalSalesFils : cached?.totalSalesFils,
+        subscriptionTier: priv.subscriptionTier ?? cached?.subscriptionTier,
+        subscriptionStatus: priv.subscriptionStatus ?? cached?.subscriptionStatus,
+        subscriptionStartedAt: priv.subscriptionStartedAt ?? cached?.subscriptionStartedAt,
+        subscriptionRenewsAt: priv.subscriptionRenewsAt ?? cached?.subscriptionRenewsAt,
+        autoRenew: priv.autoRenew !== undefined ? priv.autoRenew : cached?.autoRenew,
+        lastSubscriptionPaymentId:
+          priv.lastSubscriptionPaymentId ?? cached?.lastSubscriptionPaymentId,
+        lastSubscriptionAmountAed:
+          typeof priv.lastSubscriptionAmountAed === 'number'
+            ? priv.lastSubscriptionAmountAed
+            : cached?.lastSubscriptionAmountAed,
+        subscriptionPaymentProvider:
+          priv.subscriptionPaymentProvider ?? cached?.subscriptionPaymentProvider,
+        pushEnabled: priv.pushEnabled !== undefined ? priv.pushEnabled : cached?.pushEnabled,
+        pushSubscriptionCount:
+          typeof priv.pushSubscriptionCount === 'number'
+            ? priv.pushSubscriptionCount
+            : cached?.pushSubscriptionCount,
+      };
+      merchantCommissionsMap.set(merchantId, merged);
+      return merged;
+    }
+  } catch {
+    // Graceful fallback to memory cache
+  }
+  return cached ? { ...cached } : null;
+}
+
+const LEGACY_SERVER_PRIVATE_KEYS = [
+  'iban',
+  'notificationEmail',
+  'phone',
+  'contactPhone',
+  'username',
+  'disabled',
+  'commissionPercent',
+  'commissionRatePercent',
+  'totalSalesFils',
+  'totalSalesAed',
+  'subscriptionTier',
+  'subscriptionStatus',
+  'subscriptionStartedAt',
+  'subscriptionRenewsAt',
+  'autoRenew',
+  'lastSubscriptionPaymentId',
+  'lastSubscriptionAmountAed',
+  'subscriptionPaymentProvider',
+  'pushEnabled',
+  'pushSubscriptionCount',
+  'tradeLicenseNumber',
+  'ownerUid',
+] as const;
+
+/**
+ * Safely migrates any legacy private fields still present on /merchants/{id}
+ * into /merchants_private/{id} and rewrites /merchants/{id} with public storefront fields only.
+ */
+export async function migrateLegacyMerchantPrivateFieldsOnServer(): Promise<{
+  scanned: number;
+  migrated: number;
+  alreadyClean: number;
+  errors: string[];
+}> {
+  const result = { scanned: 0, migrated: 0, alreadyClean: 0, errors: [] as string[] };
+  try {
+    const snap = await adminDb.collection('merchants').get();
+    const nowIso = new Date().toISOString();
+
+    for (const docSnap of snap.docs) {
+      result.scanned += 1;
+      const raw = (docSnap.data() || {}) as Record<string, unknown>;
+      const id = (typeof raw.id === 'string' && raw.id) || docSnap.id;
+      const hasLegacyPrivate = LEGACY_SERVER_PRIVATE_KEYS.some(
+        (k) => Object.prototype.hasOwnProperty.call(raw, k) && raw[k] !== undefined
+      );
+
+      const privRef = adminDb.collection('merchants_private').doc(id);
+      const privSnap = await privRef.get().catch(() => null);
+      const existingPriv = privSnap?.exists ? (privSnap.data() as Record<string, unknown>) : null;
+
+      if (!hasLegacyPrivate && existingPriv) {
+        result.alreadyClean += 1;
+        continue;
+      }
+
+      try {
+        const mergedPrivate: Record<string, unknown> = {
+          merchantId: id,
+          commissionPercent:
+            typeof existingPriv?.commissionPercent === 'number'
+              ? existingPriv.commissionPercent
+              : typeof raw.commissionPercent === 'number'
+                ? raw.commissionPercent
+                : currentPlatformSettings.defaultCommissionPercent,
+          totalSalesAed:
+            typeof existingPriv?.totalSalesAed === 'number'
+              ? existingPriv.totalSalesAed
+              : typeof raw.totalSalesAed === 'number'
+                ? raw.totalSalesAed
+                : 0,
+          totalSalesFils:
+            typeof existingPriv?.totalSalesFils === 'number'
+              ? existingPriv.totalSalesFils
+              : typeof raw.totalSalesFils === 'number'
+                ? raw.totalSalesFils
+                : Math.round((typeof raw.totalSalesAed === 'number' ? raw.totalSalesAed : 0) * 100),
+          updatedAt: nowIso,
+        };
+
+        const copyIfPresent = (key: string) => {
+          const val = existingPriv?.[key] !== undefined ? existingPriv[key] : raw[key];
+          if (val !== undefined) mergedPrivate[key] = val;
+        };
+        [
+          'ownerUid',
+          'username',
+          'disabled',
+          'phone',
+          'notificationEmail',
+          'iban',
+          'subscriptionTier',
+          'subscriptionStatus',
+          'subscriptionStartedAt',
+          'subscriptionRenewsAt',
+          'autoRenew',
+          'lastSubscriptionPaymentId',
+          'lastSubscriptionAmountAed',
+          'subscriptionPaymentProvider',
+          'pushEnabled',
+          'pushSubscriptionCount',
+        ].forEach(copyIfPresent);
+
+        await privRef.set(mergedPrivate, { merge: true });
+
+        if (hasLegacyPrivate) {
+          const cleanPublic: Record<string, unknown> = {
+            id,
+            name: typeof raw.name === 'string' ? raw.name.slice(0, 160) : id,
+            nameAr: typeof raw.nameAr === 'string' ? raw.nameAr.slice(0, 160) : String(raw.name || id),
+            category: typeof raw.category === 'string' ? raw.category.slice(0, 64) : 'restaurants_cafeterias',
+            neighborhood: typeof raw.neighborhood === 'string' ? raw.neighborhood.slice(0, 120) : 'Ras Al Khaimah',
+            neighborhoodAr: typeof raw.neighborhoodAr === 'string' ? raw.neighborhoodAr.slice(0, 120) : 'رأس الخيمة',
+            isOpen: raw.isOpen !== false,
+            offersDelivery: Boolean(raw.offersDelivery ?? false),
+            isVerified: Boolean(raw.isVerified ?? true),
+            isSpotlight: Boolean(
+              typeof raw.isSpotlight === 'boolean'
+                ? raw.isSpotlight
+                : mergedPrivate.subscriptionTier === 'max' && !mergedPrivate.disabled
+            ),
+            activeListingsCount: typeof raw.activeListingsCount === 'number' ? raw.activeListingsCount : 0,
+            rating: typeof raw.rating === 'number' ? raw.rating : 4.9,
+            updatedAt: nowIso,
+          };
+          if (typeof raw.lat === 'number') cleanPublic.lat = raw.lat;
+          if (typeof raw.lng === 'number') cleanPublic.lng = raw.lng;
+          if (typeof raw.address === 'string' && raw.address.trim()) cleanPublic.address = raw.address.slice(0, 240);
+          if (typeof raw.addressAr === 'string' && raw.addressAr.trim()) cleanPublic.addressAr = raw.addressAr.slice(0, 240);
+          if (typeof raw.avatar === 'string' && raw.avatar.trim()) cleanPublic.avatar = raw.avatar.slice(0, 1000);
+
+          await adminDb.collection('merchants').doc(id).set(cleanPublic);
+        }
+
+        result.migrated += 1;
+      } catch (err) {
+        result.errors.push(`Server migrate ${id}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  } catch (err) {
+    result.errors.push(err instanceof Error ? err.message : String(err));
+  }
+  return result;
 }
 
 export function registerMerchantPartner(partner: MerchantPartner): MerchantPartner {
@@ -400,9 +748,9 @@ export function isMerchantStoreOpen(merchantId: string): boolean {
   return merchantPartner.isOpen !== false;
 }
 
-async function fetchPublicMerchantFromFirestoreRest(
+async function fetchPublicMerchantNameFromFirestoreRest(
   merchantId: string
-): Promise<Record<string, unknown> | null> {
+): Promise<{ nameAr?: string; name?: string } | null> {
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
     if (!fs.existsSync(cfgPath)) return null;
@@ -415,12 +763,9 @@ async function fetchPublicMerchantFromFirestoreRest(
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/merchants/${encodeURIComponent(merchantId)}`;
     const res = await fetch(url);
     if (!res.ok) return null;
-    const json = (await res.json()) as { fields?: Record<string, { stringValue?: string; booleanValue?: boolean }> };
+    const json = (await res.json()) as { fields?: Record<string, { stringValue?: string }> };
     if (!json.fields) return null;
     return {
-      phone: json.fields.phone?.stringValue,
-      notificationEmail: json.fields.notificationEmail?.stringValue,
-      pushEnabled: json.fields.pushEnabled?.booleanValue,
       nameAr: json.fields.nameAr?.stringValue,
       name: json.fields.name?.stringValue,
     };
@@ -431,7 +776,7 @@ async function fetchPublicMerchantFromFirestoreRest(
 
 /**
  * Resolves a partner store's fallback notification email, Web Push flag, and name for automatic order alerts.
- * Checks in-memory registry first, then falls back to Firestore Admin SDK and public Firestore REST read.
+ * Private contact info is read strictly from server memory or /merchants_private/{merchantId} via Admin SDK.
  */
 export async function getMerchantContactForAlert(
   merchantId: string
@@ -455,47 +800,39 @@ export async function getMerchantContactForAlert(
   }
 
   try {
-    const merchantSnap = await adminDb.collection('merchants').doc(merchantId).get();
-    if (merchantSnap.exists) {
-      const data = merchantSnap.data() as Record<string, unknown>;
+    const [privSnap, pubSnap] = await Promise.all([
+      adminDb.collection('merchants_private').doc(merchantId).get().catch(() => null),
+      adminDb.collection('merchants').doc(merchantId).get().catch(() => null),
+    ]);
+    const priv = privSnap?.exists ? (privSnap.data() as Record<string, unknown>) : {};
+    const pub = pubSnap?.exists ? (pubSnap.data() as Record<string, unknown>) : {};
+    if (privSnap?.exists || pubSnap?.exists) {
       return {
-        phone: typeof data.phone === 'string' ? data.phone.trim() : cached?.phone,
+        phone: typeof priv.phone === 'string' ? priv.phone.trim() : cached?.phone,
         notificationEmail:
-          typeof data.notificationEmail === 'string'
-            ? data.notificationEmail.trim()
+          typeof priv.notificationEmail === 'string'
+            ? priv.notificationEmail.trim()
             : cached?.notificationEmail,
-        pushEnabled: Boolean(data.pushEnabled ?? cached?.pushEnabled),
-        nameAr: typeof data.nameAr === 'string' ? data.nameAr : cached?.nameAr,
-        name: typeof data.name === 'string' ? data.name : cached?.name,
+        pushEnabled: Boolean(priv.pushEnabled ?? cached?.pushEnabled),
+        nameAr: typeof pub.nameAr === 'string' ? pub.nameAr : cached?.nameAr,
+        name: typeof pub.name === 'string' ? pub.name : cached?.name,
       };
     }
   } catch {
-    // Firestore Admin unavailable on Starter Tier; fall back to public REST read of /merchants/{id}
+    // Firestore Admin unavailable on Starter Tier
   }
 
-  const restDoc = await fetchPublicMerchantFromFirestoreRest(merchantId);
-  if (restDoc) {
+  const restName = await fetchPublicMerchantNameFromFirestoreRest(merchantId);
+  if (cached || restName) {
     return {
-      phone: typeof restDoc.phone === 'string' ? restDoc.phone.trim() : cached?.phone,
-      notificationEmail:
-        typeof restDoc.notificationEmail === 'string'
-          ? restDoc.notificationEmail.trim()
-          : cached?.notificationEmail,
-      pushEnabled: Boolean(restDoc.pushEnabled ?? cached?.pushEnabled),
-      nameAr: typeof restDoc.nameAr === 'string' ? restDoc.nameAr : cached?.nameAr,
-      name: typeof restDoc.name === 'string' ? restDoc.name : cached?.name,
+      phone: cached?.phone,
+      notificationEmail: cached?.notificationEmail,
+      pushEnabled: Boolean(cached?.pushEnabled),
+      nameAr: restName?.nameAr || cached?.nameAr,
+      name: restName?.name || cached?.name,
     };
   }
-
-  return cached
-    ? {
-        phone: cached.phone,
-        notificationEmail: cached.notificationEmail,
-        pushEnabled: Boolean(cached.pushEnabled),
-        nameAr: cached.nameAr,
-        name: cached.name,
-      }
-    : null;
+  return null;
 }
 
 /**
@@ -539,8 +876,9 @@ export async function updateMerchantNotificationEmail(params: {
   merchantCommissionsMap.set(merchantId, updated);
 
   try {
-    await adminDb.collection('merchants').doc(merchantId).set(
+    await adminDb.collection('merchants_private').doc(merchantId).set(
       {
+        merchantId,
         notificationEmail: cleanEmail,
         updatedAt: nowIso,
       },
@@ -592,15 +930,25 @@ export async function updateMerchantSubscriptionTier(params: {
     ...existing,
     subscriptionTier: tier,
     commissionPercent: tierCommission,
+    isSpotlight: tier === 'max' && !existing.disabled,
   };
   merchantCommissionsMap.set(merchantId, updated);
 
   try {
-    await adminDb.collection('merchants').doc(merchantId).set(
+    const nowIso = new Date().toISOString();
+    await adminDb.collection('merchants_private').doc(merchantId).set(
       {
+        merchantId,
         subscriptionTier: tier,
         commissionPercent: tierCommission,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        isSpotlight: tier === 'max' && !existing.disabled,
+        updatedAt: nowIso,
       },
       { merge: true }
     );
@@ -672,12 +1020,14 @@ export async function activateMerchantSubscription(params: {
     lastSubscriptionPaymentId: paymentId.slice(0, 160),
     lastSubscriptionAmountAed: Number(Math.max(0, amountAed).toFixed(2)),
     subscriptionPaymentProvider: provider,
+    isSpotlight: tier === 'max' && !existing.disabled,
   };
   merchantCommissionsMap.set(merchantId, updated);
 
   try {
-    await adminDb.collection('merchants').doc(merchantId).set(
+    await adminDb.collection('merchants_private').doc(merchantId).set(
       {
+        merchantId,
         subscriptionTier: tier,
         commissionPercent: tierCommission,
         subscriptionStatus: 'active',
@@ -687,6 +1037,13 @@ export async function activateMerchantSubscription(params: {
         lastSubscriptionPaymentId: updated.lastSubscriptionPaymentId,
         lastSubscriptionAmountAed: updated.lastSubscriptionAmountAed,
         subscriptionPaymentProvider: provider,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
+    await adminDb.collection('merchants').doc(merchantId).set(
+      {
+        isSpotlight: tier === 'max' && !existing.disabled,
         updatedAt: nowIso,
       },
       { merge: true }
@@ -732,8 +1089,9 @@ export async function setMerchantAutoRenew(params: {
   merchantCommissionsMap.set(merchantId, updated);
 
   try {
-    await adminDb.collection('merchants').doc(merchantId).set(
+    await adminDb.collection('merchants_private').doc(merchantId).set(
       {
+        merchantId,
         autoRenew: cleanAutoRenew,
         updatedAt: nowIso,
       },
@@ -851,8 +1209,9 @@ export async function cancelMerchantSubscription(params: {
   }
 
   try {
-    await adminDb.collection('merchants').doc(merchantId).set(
+    await adminDb.collection('merchants_private').doc(merchantId).set(
       {
+        merchantId,
         autoRenew: false,
         subscriptionStatus: 'cancelled',
         updatedAt: nowIso,
@@ -892,9 +1251,17 @@ export async function markMerchantSubscriptionExpired(
   merchantCommissionsMap.set(merchantId, updated);
 
   try {
+    await adminDb.collection('merchants_private').doc(merchantId).set(
+      {
+        merchantId,
+        subscriptionStatus: 'expired',
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    );
     await adminDb.collection('merchants').doc(merchantId).set(
       {
-        subscriptionStatus: 'expired',
+        isSpotlight: false,
         updatedAt: nowIso,
       },
       { merge: true }
@@ -994,11 +1361,14 @@ export async function updateMerchantDeliveryStatus(params: {
 }
 
 /**
- * Calculates exact integer Fils breakdown for any order including 5% VAT (total * 5 / 105)
+ * Calculates exact integer Fils breakdown for any pay-at-restaurant order (5% included VAT = total * 5 / 105)
+ * and persists it directly to Firestore /transaction_ledger/{orderId}.
  */
 export function calculateOrderFinancials(params: {
   orderId: string;
+  customerId?: string;
   merchantId: string;
+  merchantName?: string;
   subtotalFils: number;
   serviceFeeFils?: number;
   deliveryFeeFils?: number;
@@ -1006,6 +1376,8 @@ export function calculateOrderFinancials(params: {
   commissionRatePercent?: number;
   paymentMethod?: string;
   invoiceNumber?: string;
+  orderStatus?: string;
+  completedAt?: string;
 }): TransactionFinancialBreakdown {
   const merchantPartner = merchantCommissionsMap.get(params.merchantId);
   const rawRate =
@@ -1022,21 +1394,32 @@ export function calculateOrderFinancials(params: {
       : CUSTOMER_SERVICE_FEE_FILS;
   const deliveryFeeFils = 0;
   const platformCommissionFils = Math.round((subtotalFils * rate) / 100);
-  const merchantNetPayoutFils = subtotalFils - platformCommissionFils;
-  const platformLoyaltyFundedFils = Math.round(params.pointsDiscountFils || 0);
+  const merchantNetEarningsFils = Math.max(0, subtotalFils - platformCommissionFils);
+  const pointsDiscountFils = Math.max(0, Math.round(params.pointsDiscountFils || 0));
   const totalCustomerPaidFils = Math.max(
     0,
-    subtotalFils + serviceFeeFils - platformLoyaltyFundedFils
+    subtotalFils + serviceFeeFils - pointsDiscountFils
   );
+
+  // Pay-at-restaurant settlement math:
+  // Restaurant collects totalCustomerPaidFils directly from customer.
+  // Net owed to Flaster = commission - pointsDiscount (if positive); if negative, Flaster owes restaurant the loyalty subsidy difference.
+  const merchantOwesPlatformFils = Math.max(0, totalCustomerPaidFils - merchantNetEarningsFils);
+  const platformOwesMerchantFils = Math.max(0, merchantNetEarningsFils - totalCustomerPaidFils);
 
   // Prices include 5% VAT -> VAT = total * 5 / 105
   const vatFils = calculateIncludedVatFils(totalCustomerPaidFils);
-  const isCashPayment = params.paymentMethod === 'pickup_cash';
+  const nowIso = new Date().toISOString();
+  const orderStatus = params.orderStatus || 'placed';
+  const resolvedMerchantName =
+    params.merchantName || merchantPartner?.nameAr || merchantPartner?.name || params.merchantId;
 
   const record: TransactionFinancialBreakdown = {
     orderId: params.orderId,
     invoiceNumber: params.invoiceNumber || getNextSequentialInvoiceNumber(),
+    customerId: params.customerId,
     merchantId: params.merchantId,
+    merchantName: resolvedMerchantName,
     subtotalFils,
     serviceFeeFils,
     deliveryFeeFils,
@@ -1044,44 +1427,256 @@ export function calculateOrderFinancials(params: {
     totalCustomerPaidFils,
     commissionRatePercent: rate,
     platformCommissionFils,
-    merchantNetPayoutFils,
+    merchantNetPayoutFils: merchantNetEarningsFils,
+    merchantNetEarningsFils,
+    merchantOwesPlatformFils,
+    platformOwesMerchantFils,
     logisticsPayoutFils: 0,
-    platformLoyaltyFundedFils,
-    paymentMethod: params.paymentMethod || 'apple_pay',
-    isCashPayment,
-    createdAt: new Date().toISOString(),
+    platformLoyaltyFundedFils: pointsDiscountFils,
+    pointsDiscountFils,
+    paymentMethod: 'pickup_cash',
+    isCashPayment: true,
+    orderStatus,
+    ...(params.completedAt ? { completedAt: params.completedAt } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
-  transactionLedger.push(record);
+  transactionLedgerMap.set(params.orderId, record);
+
+  // Persist to Firestore /transaction_ledger/{orderId} (never memory-only)
+  const firestorePayload: TransactionLedgerEntry = {
+    orderId: record.orderId,
+    invoiceNumber: record.invoiceNumber,
+    ...(record.customerId ? { customerId: record.customerId } : {}),
+    merchantId: record.merchantId,
+    merchantName: resolvedMerchantName,
+    subtotalFils: record.subtotalFils,
+    serviceFeeFils: record.serviceFeeFils,
+    deliveryFeeFils: 0,
+    pointsDiscountFils: record.pointsDiscountFils,
+    vatFils: record.vatFils,
+    totalCustomerPaidFils: record.totalCustomerPaidFils,
+    commissionRatePercent: record.commissionRatePercent,
+    platformCommissionFils: record.platformCommissionFils,
+    merchantNetEarningsFils: record.merchantNetEarningsFils,
+    merchantOwesPlatformFils: record.merchantOwesPlatformFils,
+    platformOwesMerchantFils: record.platformOwesMerchantFils,
+    paymentMethod: 'pickup_cash',
+    orderStatus: record.orderStatus,
+    ...(record.completedAt ? { completedAt: record.completedAt } : {}),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+
+  void adminDb
+    .collection('transaction_ledger')
+    .doc(record.orderId)
+    .set(firestorePayload, { merge: true })
+    .catch(() => {
+      // Firestore Admin unavailable locally; client-side sync also persists /transaction_ledger
+    });
+
   return record;
+}
+
+/**
+ * Updates an order's lifecycle status inside Firestore /transaction_ledger/{orderId}
+ */
+export async function updateTransactionLedgerStatus(
+  orderId: string,
+  newStatus: string,
+  completedAt?: string
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const normalized =
+    newStatus === 'collected' || newStatus === 'delivered' || newStatus === 'completed'
+      ? 'completed'
+      : newStatus;
+  const existing = transactionLedgerMap.get(orderId);
+  if (existing) {
+    existing.orderStatus = normalized;
+    existing.updatedAt = nowIso;
+    if (normalized === 'completed') {
+      existing.completedAt = completedAt || nowIso;
+    }
+    transactionLedgerMap.set(orderId, existing);
+  }
+  try {
+    await adminDb
+      .collection('transaction_ledger')
+      .doc(orderId)
+      .set(
+        {
+          orderId,
+          orderStatus: normalized,
+          ...(normalized === 'completed' ? { completedAt: completedAt || nowIso } : {}),
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+  } catch {
+    // Firestore Admin unavailable locally
+  }
+}
+
+export async function getTransactionLedgerSynced(
+  merchantId?: string
+): Promise<TransactionFinancialBreakdown[]> {
+  try {
+    const baseCol = adminDb.collection('transaction_ledger');
+    const snap = merchantId
+      ? await baseCol.where('merchantId', '==', merchantId).get()
+      : await baseCol.get();
+    snap.forEach((docSnap: any) => {
+      const d = docSnap.data() as Partial<TransactionFinancialBreakdown>;
+      const id = d.orderId || docSnap.id;
+      if (id && d.merchantId) {
+        transactionLedgerMap.set(id, {
+          orderId: id,
+          invoiceNumber: d.invoiceNumber || '',
+          customerId: d.customerId,
+          merchantId: d.merchantId,
+          merchantName: d.merchantName,
+          subtotalFils: Math.round(d.subtotalFils || 0),
+          serviceFeeFils: Math.round(d.serviceFeeFils || 0),
+          deliveryFeeFils: 0,
+          vatFils: Math.round(d.vatFils || 0),
+          totalCustomerPaidFils: Math.round(d.totalCustomerPaidFils || 0),
+          commissionRatePercent: Number(d.commissionRatePercent ?? currentPlatformSettings.defaultCommissionPercent),
+          platformCommissionFils: Math.round(d.platformCommissionFils || 0),
+          merchantNetPayoutFils: Math.round(d.merchantNetEarningsFils ?? d.merchantNetPayoutFils ?? 0),
+          merchantNetEarningsFils: Math.round(d.merchantNetEarningsFils ?? d.merchantNetPayoutFils ?? 0),
+          merchantOwesPlatformFils: Math.round(d.merchantOwesPlatformFils || 0),
+          platformOwesMerchantFils: Math.round(d.platformOwesMerchantFils || 0),
+          logisticsPayoutFils: 0,
+          platformLoyaltyFundedFils: Math.round(d.pointsDiscountFils ?? d.platformLoyaltyFundedFils ?? 0),
+          pointsDiscountFils: Math.round(d.pointsDiscountFils ?? d.platformLoyaltyFundedFils ?? 0),
+          paymentMethod: d.paymentMethod || 'pickup_cash',
+          isCashPayment: true,
+          orderStatus: d.orderStatus || 'placed',
+          completedAt: d.completedAt,
+          createdAt: d.createdAt || new Date().toISOString(),
+          updatedAt: d.updatedAt || d.createdAt || new Date().toISOString(),
+        });
+      }
+    });
+  } catch {
+    // Fallback to in-memory mirror synced on boot
+  }
+  const all = Array.from(transactionLedgerMap.values());
+  const filtered = merchantId ? all.filter((t) => t.merchantId === merchantId) : all;
+  return filtered.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+export async function getMonthlyInvoicesSynced(
+  merchantId?: string
+): Promise<MonthlyInvoiceRecord[]> {
+  try {
+    const baseCol = adminDb.collection('monthly_invoices');
+    const snap = merchantId
+      ? await baseCol.where('merchantId', '==', merchantId).get()
+      : await baseCol.get();
+    snap.forEach((docSnap: any) => {
+      const inv = docSnap.data() as MonthlyInvoiceRecord;
+      const id = inv?.id || docSnap.id;
+      if (id && inv?.month && inv?.merchantId) {
+        monthlyInvoicesMap.set(id, { ...inv, id });
+      }
+    });
+  } catch {
+    // Fallback to mirror
+  }
+  const all = Array.from(monthlyInvoicesMap.values());
+  const filtered = merchantId ? all.filter((i) => i.merchantId === merchantId) : all;
+  return filtered.sort((a, b) => b.month.localeCompare(a.month));
+}
+
+export async function upsertMonthlyInvoiceRecord(params: {
+  month: string;
+  merchantId: string;
+  merchantName: string;
+  status: 'pending' | 'invoiced' | 'paid';
+  ordersCount: number;
+  grossSalesFils: number;
+  commissionRatePercent: number;
+  grossCommissionFils: number;
+  pointsDiscountFils: number;
+  netAmountDueFils: number;
+  invoicedAt?: string;
+  paidAt?: string;
+  note?: string;
+  updatedBy: string;
+}): Promise<{ success: boolean; invoice?: MonthlyInvoiceRecord; error?: string }> {
+  const cleanMonth = String(params.month || '').trim();
+  const cleanMerchantId = String(params.merchantId || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(cleanMonth)) {
+    return { success: false, error: 'Month must be in YYYY-MM format' };
+  }
+  if (!cleanMerchantId || !/^[a-zA-Z0-9_\-]+$/.test(cleanMerchantId)) {
+    return { success: false, error: 'Valid merchantId is required' };
+  }
+  if (!['pending', 'invoiced', 'paid'].includes(params.status)) {
+    return { success: false, error: 'Status must be pending, invoiced, or paid' };
+  }
+
+  const id = `${cleanMonth}_${cleanMerchantId}`;
+  const nowIso = new Date().toISOString();
+  const existing = monthlyInvoicesMap.get(id);
+  const record: MonthlyInvoiceRecord = {
+    id,
+    month: cleanMonth,
+    merchantId: cleanMerchantId,
+    merchantName: String(params.merchantName || cleanMerchantId).trim().slice(0, 160),
+    status: params.status,
+    ordersCount: Math.max(0, Math.round(Number(params.ordersCount) || 0)),
+    grossSalesFils: Math.max(0, Math.round(Number(params.grossSalesFils) || 0)),
+    commissionRatePercent: Math.max(0, Math.min(100, Number(params.commissionRatePercent) || 0)),
+    grossCommissionFils: Math.max(0, Math.round(Number(params.grossCommissionFils) || 0)),
+    pointsDiscountFils: Math.max(0, Math.round(Number(params.pointsDiscountFils) || 0)),
+    netAmountDueFils: Math.round(Number(params.netAmountDueFils) || 0),
+    ...(params.invoicedAt ? { invoicedAt: String(params.invoicedAt).trim().slice(0, 64) } : {}),
+    ...(params.paidAt ? { paidAt: String(params.paidAt).trim().slice(0, 64) } : {}),
+    ...(params.note !== undefined ? { note: String(params.note).trim().slice(0, 500) } : {}),
+    updatedBy: String(params.updatedBy || 'admin').trim().slice(0, 200),
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  monthlyInvoicesMap.set(id, record);
+  try {
+    await adminDb.collection('monthly_invoices').doc(id).set(record, { merge: true });
+  } catch {
+    // Client-side admin write also persists /monthly_invoices
+  }
+  return { success: true, invoice: record };
 }
 
 export function getMerchantSettlementStatement(
   merchantId: string,
   merchantName?: string
 ): MerchantSettlementStatement {
-  const merchantTransactions = transactionLedger.filter((t) => t.merchantId === merchantId);
+  const merchantTransactions = Array.from(transactionLedgerMap.values()).filter(
+    (t) => t.merchantId === merchantId
+  );
+  const completedTxns = merchantTransactions.filter((t) => t.orderStatus === 'completed');
 
-  const totalOrdersCount = merchantTransactions.length;
-  const electronicTxns = merchantTransactions.filter((t) => !t.isCashPayment);
-  const cashTxns = merchantTransactions.filter((t) => t.isCashPayment);
-
-  const grossSalesFils = merchantTransactions.reduce((sum, t) => sum + t.subtotalFils, 0);
-  const totalPlatformCommissionFils = merchantTransactions.reduce(
+  const grossSalesFils = completedTxns.reduce((sum, t) => sum + t.subtotalFils, 0);
+  const totalPlatformCommissionFils = completedTxns.reduce(
     (sum, t) => sum + t.platformCommissionFils,
     0
   );
-
-  const electronicSalesFils = electronicTxns.reduce((sum, t) => sum + t.subtotalFils, 0);
-  const cashSalesFils = cashTxns.reduce((sum, t) => sum + t.subtotalFils, 0);
-
-  const netBankTransferPayableFils = Math.max(
-    0,
-    electronicSalesFils - totalPlatformCommissionFils
+  const totalPointsDiscountFils = completedTxns.reduce(
+    (sum, t) => sum + (t.pointsDiscountFils ?? t.platformLoyaltyFundedFils ?? 0),
+    0
   );
 
+  const netFils = totalPlatformCommissionFils - totalPointsDiscountFils;
+  const netCommissionDueToFlasterFils = Math.max(0, netFils);
+  const flasterOwesMerchantFils = Math.max(0, -netFils);
+
   const registeredPartner = merchantCommissionsMap.get(merchantId);
-  const defaultIban = registeredPartner?.iban || '';
+  const currentMonth = new Date().toISOString().slice(0, 7);
 
   return {
     merchantId,
@@ -1090,77 +1685,73 @@ export function getMerchantSettlementStatement(
       registeredPartner?.nameAr ||
       registeredPartner?.name ||
       merchantId,
-    statementPeriod: `الأسبوع الحالي (${new Date().toLocaleDateString('ar-AE', {
-      day: 'numeric',
-      month: 'short',
-    })} - الأحد القادم)`,
-    settlementFrequency: 'WEEKLY_SUNDAY_DISBURSEMENT',
-    totalOrdersCount,
-    electronicOrdersCount: electronicTxns.length,
-    cashOrdersCount: cashTxns.length,
+    statementPeriod: currentMonth,
+    settlementFrequency: 'MONTHLY_COMMISSION_INVOICE',
+    totalOrdersCount: merchantTransactions.length,
+    completedOrdersCount: completedTxns.length,
     grossSalesFils,
     grossSalesAed: filsToAed(grossSalesFils),
-    electronicSalesAed: filsToAed(electronicSalesFils),
-    cashSalesAed: filsToAed(cashSalesFils),
     totalPlatformCommissionFils,
     totalPlatformCommissionAed: filsToAed(totalPlatformCommissionFils),
-    cashRetainedByMerchantAed: filsToAed(cashSalesFils),
-    netBankTransferPayableFils,
-    netBankTransferPayableAed: filsToAed(netBankTransferPayableFils),
-    bankName: 'Wio Bank PJSC - Wio Business UAE',
-    bankIban: defaultIban,
-    settlementStatus: 'READY_FOR_DISBURSEMENT',
+    totalPointsDiscountFils,
+    totalPointsDiscountAed: filsToAed(totalPointsDiscountFils),
+    netCommissionDueToFlasterFils,
+    netCommissionDueToFlasterAed: filsToAed(netCommissionDueToFlasterFils),
+    flasterOwesMerchantFils,
+    flasterOwesMerchantAed: filsToAed(flasterOwesMerchantFils),
+    settlementStatus: 'MONTHLY_INVOICE_PENDING',
     generatedAt: new Date().toISOString(),
   };
 }
 
 export function getPlatformFinancialSummary() {
-  const totalOrdersCount = transactionLedger.length;
-  const totalGmvFils = transactionLedger.reduce((sum, t) => sum + t.totalCustomerPaidFils, 0);
-  const totalVatFils = transactionLedger.reduce((sum, t) => sum + t.vatFils, 0);
-  const totalCommissionFils = transactionLedger.reduce(
+  const allEntries = Array.from(transactionLedgerMap.values());
+  const completedEntries = allEntries.filter((t) => t.orderStatus === 'completed');
+
+  const totalOrdersCount = allEntries.length;
+  const completedOrdersCount = completedEntries.length;
+  const totalGmvFils = completedEntries.reduce((sum, t) => sum + t.subtotalFils, 0);
+  const totalVatFils = completedEntries.reduce((sum, t) => sum + t.vatFils, 0);
+  const totalGrossCommissionFils = completedEntries.reduce(
     (sum, t) => sum + t.platformCommissionFils,
     0
   );
-  const totalServiceFeesFils = transactionLedger.reduce(
-    (sum, t) => sum + (t.serviceFeeFils ?? CUSTOMER_SERVICE_FEE_FILS),
+  const totalLoyaltyFundedFils = completedEntries.reduce(
+    (sum, t) => sum + (t.pointsDiscountFils ?? t.platformLoyaltyFundedFils ?? 0),
     0
   );
-  const totalPlatformRevenueFils = totalCommissionFils + totalServiceFeesFils;
-  const totalMerchantPayoutsFils = transactionLedger.reduce(
-    (sum, t) => sum + t.merchantNetPayoutFils,
-    0
-  );
-  const totalLogisticsFeesFils = 0;
-  const totalLoyaltyFundedFils = transactionLedger.reduce(
-    (sum, t) => sum + t.platformLoyaltyFundedFils,
-    0
-  );
+  const totalNetCommissionFils = totalGrossCommissionFils - totalLoyaltyFundedFils;
 
-  const electronicCount = transactionLedger.filter((t) => !t.isCashPayment).length;
-  const cashCount = transactionLedger.filter((t) => t.isCashPayment).length;
+  const paidInvoices = Array.from(monthlyInvoicesMap.values()).filter((inv) => inv.status === 'paid');
+  const commissionCollectedFils = paidInvoices.reduce(
+    (sum, inv) => sum + Math.max(0, inv.netAmountDueFils),
+    0
+  );
+  const commissionReceivableFils = Math.max(0, totalNetCommissionFils - commissionCollectedFils);
 
   return {
     currency: 'AED / Fils',
     totalOrdersCount,
-    electronicOrdersCount: electronicCount,
-    cashOrdersCount: cashCount,
+    completedOrdersCount,
     totalGmvFils,
     totalGmvAed: filsToAed(totalGmvFils),
     totalVatFils,
     totalVatAed: filsToAed(totalVatFils),
-    totalServiceFeesFils,
-    totalServiceFeesAed: filsToAed(totalServiceFeesFils),
-    totalPlatformRevenueFils,
-    totalPlatformRevenueAed: filsToAed(totalPlatformRevenueFils),
-    totalMerchantNetPayableFils: totalMerchantPayoutsFils,
-    totalMerchantNetPayableAed: filsToAed(totalMerchantPayoutsFils),
-    totalJeeblyLogisticsPaidAed: filsToAed(totalLogisticsFeesFils),
+    totalServiceFeesFils: 0,
+    totalServiceFeesAed: 0,
+    totalPlatformCommissionFils: totalGrossCommissionFils,
+    totalPlatformCommissionAed: filsToAed(totalGrossCommissionFils),
+    commissionReceivableFils,
+    commissionReceivableAed: filsToAed(commissionReceivableFils),
+    commissionCollectedFils,
+    commissionCollectedAed: filsToAed(commissionCollectedFils),
+    totalPlatformLoyaltyExpenseFils: totalLoyaltyFundedFils,
     totalPlatformLoyaltyExpenseAed: filsToAed(totalLoyaltyFundedFils),
-    commissionModel: '0-100% Flexible Per-Merchant Commission + Fixed 1.50 AED Customer Service Fee',
-    logisticsModel: 'Self-Pickup Only at Restaurant Counter (No Delivery)',
-    settlementPartner: 'Wio Bank PJSC - Wio Business Corporate IBAN Settlement',
-    loyaltyFundingModel: '100% Platform Funded by Flaster (Zero Merchant Deductions)',
+    commissionModel: 'Per-Store Commission Rate (Completed Orders Only • 0.00 AED Customer Fee)',
+    paymentModel: 'Pay Directly at Restaurant (Cash or Restaurant Card Machine)',
+    fulfillmentModel: 'Collect Directly at Restaurant',
+    settlementModel: 'Monthly Commission Invoice (Restaurant Pays Flaster Monthly)',
+    loyaltyFundingModel: '100% Platform Funded by Flaster (Offset Against Monthly Commission)',
     settings: currentPlatformSettings,
     commissionLogs: commissionAuditLogs.slice(0, 50),
   };

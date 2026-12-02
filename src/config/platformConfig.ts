@@ -166,21 +166,13 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
 
 /**
  * Resolves a merchant's effective commission percentage for NEW orders:
- * - If assigned to a subscription tier (normal / pro / max) AND that tier exists in live DB settings,
- *   uses the live tier commissionPercent from Firestore.
- * - Otherwise falls back to the merchant's custom commissionPercent or platform default.
+ * Uses the store's per-store commissionPercent override set by Admin,
+ * falling back to the platform defaultCommissionPercent.
  */
 export function resolveEffectiveMerchantCommission(
   merchant: { subscriptionTier?: MerchantSubscriptionTier; commissionPercent?: number } | null | undefined,
   settings?: PlatformSettings | null
 ): number {
-  const tier = merchant?.subscriptionTier;
-  if (tier && tier !== 'custom' && settings?.subscriptionPlans?.[tier]) {
-    const tierRate = settings.subscriptionPlans[tier].commissionPercent;
-    if (typeof tierRate === 'number' && Number.isFinite(tierRate) && tierRate >= 0 && tierRate <= 100) {
-      return Number(tierRate.toFixed(2));
-    }
-  }
   if (
     typeof merchant?.commissionPercent === 'number' &&
     Number.isFinite(merchant.commissionPercent) &&
@@ -396,14 +388,14 @@ export function getCustomerItemPriceAed(merchantPriceAed: number): number {
 }
 
 export const REFUND_POLICY_TEXT = {
-  ar: 'سياسة الإلغاء والاسترداد: يُسمح بإلغاء الطلب واسترداد المبلغ كاملاً فقط طالما أن الطلب في حالة "تم الإرسال" (قبل قيام المتجر بقبول الطلب أو البدء في تحضيره). لا يُسمح بالإلغاء أو الاسترداد بعد قبول المتجر للطلب أو تحضيره أو استلامه.',
-  en: 'Cancellation & Refund Policy: Full order cancellation and refund are permitted strictly while the order is in "Placed" status (before the merchant accepts or starts preparing the order). Refunds are blocked once accepted, prepared, or picked up.',
+  ar: 'سياسة الإلغاء: يمكنك إلغاء طلبك مجاناً طالما أن الطلب في حالة "مرسل" (قبل قيام المطعم بقبول الطلب). إذا استخدمت نقاط فلاستر في الطلب، تُعاد النقاط لمحفظتك فوراً عند الإلغاء. لا يمكن إلغاء الطلب بعد قبول المطعم له أو اكتماله.',
+  en: 'Cancellation Policy: You can cancel your order while it is in "Placed" status (before the restaurant accepts it). Any redeemed Flaster points are returned to your wallet immediately. Cancellation is closed once the restaurant accepts or completes the order.',
 };
 
-// Bootstrapped Admin Emails (Server & Client RBAC guard)
+// Bootstrapped Admin Emails (strictly synchronized with Server RBAC & firestore.rules)
 export const ADMIN_EMAIL_ALLOWLIST: string[] = [
-  'flaster.ae@gmail.com',
   'aisha666668887777@gmail.com',
+  'flaster.ae@gmail.com',
 ];
 
 /**

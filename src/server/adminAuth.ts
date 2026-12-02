@@ -120,14 +120,47 @@ export const adminDb = (() => {
 let ephemeralSessionSecret: string | null = null;
 let ephemeralPickupPepper: string | null = null;
 
+let portalSecretWarningLogged = false;
+
+export function isProductionRuntime(): boolean {
+  return (
+    process.env.NODE_ENV === 'production' ||
+    process.env.RENDER === 'true' ||
+    Boolean(process.env.RENDER_SERVICE_ID)
+  );
+}
+
+export function isPortalSessionSecretConfigured(): boolean {
+  return (process.env.PORTAL_SESSION_SECRET || '').trim().length >= 16;
+}
+
+export function warnIfPortalSessionSecretMissing(): string | null {
+  const configured = (process.env.PORTAL_SESSION_SECRET || '').trim();
+  if (configured.length >= 16) return null;
+  const warning =
+    configured.length === 0
+      ? 'CRITICAL SECURITY WARNING: PORTAL_SESSION_SECRET is missing in production! Set a strong random PORTAL_SESSION_SECRET (32+ chars) in Render Environment Variables immediately so merchant sessions remain stable and secure across restarts.'
+      : 'CRITICAL SECURITY WARNING: PORTAL_SESSION_SECRET is too short (< 16 characters). Set a strong 32+ character secret in Render Environment Variables.';
+  if (isProductionRuntime() && !portalSecretWarningLogged) {
+    portalSecretWarningLogged = true;
+    console.error('\n====================================================================');
+    console.error(`🚨 ${warning}`);
+    console.error('====================================================================\n');
+  }
+  return warning;
+}
+
 export function getPortalSessionSecret(): string {
   const configured = (process.env.PORTAL_SESSION_SECRET || '').trim();
-  if (configured) return configured;
+  if (configured) {
+    if (configured.length < 16) {
+      warnIfPortalSessionSecretMissing();
+    }
+    return configured;
+  }
+  warnIfPortalSessionSecretMissing();
   if (!ephemeralSessionSecret) {
     ephemeralSessionSecret = crypto.randomBytes(32).toString('hex');
-    if (process.env.NODE_ENV === 'production') {
-      console.warn('⚠️ PORTAL_SESSION_SECRET is not set; using in-memory CSPRNG fallback until configured.');
-    }
   }
   return ephemeralSessionSecret;
 }
@@ -413,6 +446,7 @@ export async function deleteMerchantAccount(merchantId: string): Promise<{ delet
     if (adminDb && typeof adminDb.collection === 'function') {
       await adminDb.collection('merchant_credentials').doc(merchantId).delete();
       await adminDb.collection('merchants').doc(merchantId).delete();
+      await adminDb.collection('merchants_private').doc(merchantId).delete();
     }
   } catch {
     // Graceful fallback if Firestore Admin is offline
@@ -588,19 +622,20 @@ export interface PortalSessionClaims {
 const DEFAULT_PORTAL_TOKEN_TTL_SECONDS = 2 * 60 * 60; // 2 hours short expiration
 
 /**
- * Signs a short-lived HMAC-SHA256 portal session token.
- * For 'merchant' scope, merchantId is mandatory and embedded in the signed payload.
+ * Signs a short-lived HMAC-SHA256 portal session token strictly for authenticated merchants.
+ * merchantId is mandatory and embedded in the signed payload.
+ * Admin access MUST use verified Firebase Auth ID tokens (emergency admin PIN removed).
  */
 export function issuePortalSessionToken(
-  scope: 'merchant' | 'admin',
-  options?: {
-    merchantId?: string;
+  scope: 'merchant',
+  options: {
+    merchantId: string;
     username?: string;
     tokenVersion?: number;
     ttlSeconds?: number;
   }
 ): string {
-  if (scope === 'merchant' && (!options?.merchantId || !options.merchantId.trim())) {
+  if (scope !== 'merchant' || !options?.merchantId || !options.merchantId.trim()) {
     throw new Error('merchantId is required when issuing a merchant portal session token');
   }
 
@@ -610,8 +645,8 @@ export function issuePortalSessionToken(
     options?.ttlSeconds !== undefined ? options.ttlSeconds : DEFAULT_PORTAL_TOKEN_TTL_SECONDS;
 
   const claims: PortalSessionClaims = {
-    scope,
-    ...(options?.merchantId ? { merchantId: options.merchantId.trim() } : {}),
+    scope: 'merchant',
+    merchantId: options.merchantId.trim(),
     ...(options?.username ? { username: options.username.trim() } : {}),
     ...(options?.tokenVersion !== undefined ? { ver: options.tokenVersion } : {}),
     iat: nowSec,
@@ -657,26 +692,32 @@ export function verifyPortalSessionToken(token: string | undefined): {
       return { valid: false, statusCode: 401, error: 'Portal session expired' };
     }
 
-    if (decoded.scope === 'merchant') {
-      if (!decoded.merchantId || typeof decoded.merchantId !== 'string' || !decoded.merchantId.trim()) {
-        return { valid: false, statusCode: 401, error: 'Merchant token missing merchantId' };
+    if (decoded.scope !== 'merchant') {
+      return {
+        valid: false,
+        statusCode: 403,
+        error: 'Portal tokens are only valid for merchant sessions. Admins must sign in with Google.',
+      };
+    }
+
+    if (!decoded.merchantId || typeof decoded.merchantId !== 'string' || !decoded.merchantId.trim()) {
+      return { valid: false, statusCode: 401, error: 'Merchant token missing merchantId' };
+    }
+    const record = merchantCredentialsById.get(decoded.merchantId);
+    if (record) {
+      if (record.disabled) {
+        return {
+          valid: false,
+          statusCode: 403,
+          error: 'Forbidden: تم إيقاف حساب هذا المطعم من قِبل الإدارة.',
+        };
       }
-      const record = merchantCredentialsById.get(decoded.merchantId);
-      if (record) {
-        if (record.disabled) {
-          return {
-            valid: false,
-            statusCode: 403,
-            error: 'Forbidden: تم إيقاف حساب هذا المطعم من قِبل الإدارة.',
-          };
-        }
-        if (typeof decoded.ver === 'number' && decoded.ver !== record.tokenVersion) {
-          return {
-            valid: false,
-            statusCode: 401,
-            error: 'Unauthorized: تم إعادة تعيين الرمز السري للمطعم، يرجى تسجيل الدخول مجدداً.',
-          };
-        }
+      if (typeof decoded.ver === 'number' && decoded.ver !== record.tokenVersion) {
+        return {
+          valid: false,
+          statusCode: 401,
+          error: 'Unauthorized: تم إعادة تعيين الرمز السري للمطعم، يرجى تسجيل الدخول مجدداً.',
+        };
       }
     }
 
@@ -1035,15 +1076,12 @@ export async function resolveCallerIdentity(req: express.Request): Promise<Resol
   const portalTokenStr = Array.isArray(portalHeader) ? portalHeader[0] : portalHeader;
   if (portalTokenStr) {
     const portalResult = verifyPortalSessionToken(portalTokenStr);
-    if (portalResult.valid && portalResult.claims) {
-      const isMerchant = portalResult.claims.scope === 'merchant';
+    if (portalResult.valid && portalResult.claims && portalResult.claims.scope === 'merchant') {
       return {
         authenticated: true,
-        role: isMerchant ? 'merchant' : 'super_admin',
-        uid: isMerchant
-          ? `merchant:${portalResult.claims.merchantId}`
-          : 'portal:admin',
-        merchantId: isMerchant ? portalResult.claims.merchantId : undefined,
+        role: 'merchant',
+        uid: `merchant:${portalResult.claims.merchantId}`,
+        merchantId: portalResult.claims.merchantId,
         username: portalResult.claims.username,
         viaPortalToken: true,
       };

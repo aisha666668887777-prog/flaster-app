@@ -75,6 +75,8 @@ export function getHealthSnapshot() {
 export function getOpsDashboardData() {
   const emailStatus = getEmailServiceStatus();
   const webPushConfig = getWebPushConfigStatus();
+  const rawPortalSecret = (process.env.PORTAL_SESSION_SECRET || '').trim();
+  const portalSecretConfigured = rawPortalSecret.length >= 16;
   return {
     uptimeSec: Math.floor((Date.now() - serverStartedAt) / 1000),
     counters: { ...counters },
@@ -84,7 +86,10 @@ export function getOpsDashboardData() {
       emailProvider: emailStatus.provider,
       adminAlertEmailConfigured: emailStatus.hasAdminAlertEmail,
       webPushConfigured: webPushConfig.configured,
-      portalSecretConfigured: Boolean((process.env.PORTAL_SESSION_SECRET || '').trim()),
+      portalSecretConfigured,
+      portalSecretWarning: portalSecretConfigured
+        ? null
+        : 'PORTAL_SESSION_SECRET is missing (or shorter than 16 chars). Set a strong random secret in Render Environment Variables so sessions persist securely across restarts.',
       pickupPepperConfigured: Boolean((process.env.PICKUP_SECRET_PEPPER || '').trim()),
       appUrlConfigured: Boolean((process.env.APP_URL || '').trim()),
     },

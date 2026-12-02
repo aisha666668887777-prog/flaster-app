@@ -158,15 +158,15 @@ const EXACT_PHRASE_DICTIONARY: Record<string, MultiLangEntry> = {
     hi: 'भुगतान का तरीका:',
     tl: 'Paraan ng Bayad:',
   },
-  '💵 Cash on Pickup': {
-    ur: '💵 پک اپ پر نقد ادائیگی (کیش)',
-    hi: '💵 पिकअप पर नकद भुगतान (कैश)',
-    tl: '💵 Cash sa Pickup',
+  'Pay at Restaurant': {
+    ur: 'ریستوران پر ادائیگی',
+    hi: 'रेस्तरां में भुगतान',
+    tl: 'Bayad sa Restawran',
   },
-  '💳 Paid Online (Ziina / Card)': {
-    ur: '💳 آن لائن ادا شدہ (Ziina / کارڈ)',
-    hi: '💳 ऑनलाइन भुगतान किया गया (Ziina / कार्ड)',
-    tl: '💳 Bayad na Online (Ziina / Card)',
+  '💵 Pay at Restaurant': {
+    ur: '💵 ریستوران پر ادائیگی',
+    hi: '💵 रेस्तरां में भुगतान',
+    tl: '💵 Bayad sa Restawran',
   },
   'Customer:': {
     ur: 'گاہک کا نام:',
@@ -323,30 +323,15 @@ const EXACT_PHRASE_DICTIONARY: Record<string, MultiLangEntry> = {
     hi: 'सहेजें ✓',
     tl: 'I-save ✓',
   },
-  'Online Payment Gateway:': {
-    ur: 'آن لائن ادائیگی کا گیٹ وے:',
-    hi: 'ऑनलाइन भुगतान गेटवे:',
-    tl: 'Online Payment Gateway:',
+  'Completed Sales': {
+    ur: 'مکمل فروخت',
+    hi: 'पूर्ण बिक्री',
+    tl: 'Kumpletong Benta',
   },
-  'Certified Payment Gateway (Ziina API v2 / Apple Pay & Cards)': {
-    ur: 'تصدیق شدہ پیمنٹ گیٹ وے (Ziina / Apple Pay & Cards)',
-    hi: 'प्रमाणित भुगतान गेटवे (Ziina / Apple Pay & Cards)',
-    tl: 'Sertipikadong Payment Gateway (Ziina / Apple Pay & Cards)',
-  },
-  'Gross Sales': {
-    ur: 'کل فروخت',
-    hi: 'कुल बिक्री',
-    tl: 'Kabuuang Benta',
-  },
-  'Online Payments': {
-    ur: 'آن لائن ادائیگیاں (Ziina)',
-    hi: 'ऑनलाइन भुगतान (Ziina)',
-    tl: 'Mga Bayad Online (Ziina)',
-  },
-  'Counter Cash': {
-    ur: 'نقد وصولی (کیش)',
-    hi: 'काउंटर पर नकद (कैश)',
-    tl: 'Cash sa Counter',
+  'Commission You Owe Flaster': {
+    ur: 'فلاستر کا واجب الادا کمیشن',
+    hi: 'फ़्लास्टर को देय कमीशन',
+    tl: 'Komisyon na Babayaran sa Flaster',
   },
   'Flaster commission': {
     ur: 'فلاستر پلیٹ فارم کمیشن',
@@ -514,11 +499,6 @@ const EXACT_PHRASE_DICTIONARY: Record<string, MultiLangEntry> = {
     ur: 'ایڈمن گوگل اکاؤنٹ کے ذریعے لاگ ان کریں',
     hi: 'एडमिन Google खाते से साइन इन करें',
     tl: 'Mag-sign In gamit ang Admin Google Account',
-  },
-  'Or Enter Emergency Admin PIN (PORTAL_ACCESS_PIN):': {
-    ur: 'یا ایڈمن سیکیورٹی پن کوڈ درج کریں (PORTAL_ACCESS_PIN):',
-    hi: 'या एडमिन सुरक्षा पिन दर्ज करें (PORTAL_ACCESS_PIN):',
-    tl: 'O Ilagay ang Emergency Admin PIN (PORTAL_ACCESS_PIN):',
   },
   'Unlock': {
     ur: 'کھولیں',

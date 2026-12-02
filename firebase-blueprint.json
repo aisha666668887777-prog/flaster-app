@@ -132,17 +132,46 @@
       "required": ["id", "merchantId", "titleEn", "titleAr", "originalPriceFils", "discountedPriceFils", "stockRemaining", "status", "createdAt", "updatedAt"]
     },
     "Merchant": {
-      "title": "Merchant Partner",
-      "description": "Registered restaurant, bakery, grocery, or home kitchen partner and its commission rate",
+      "title": "Public Merchant Storefront",
+      "description": "Public storefront info only (name, category, neighborhood, open/delivery status, location). Zero private business or financial fields.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "username": { "type": "string", "maxLength": 80 },
-        "disabled": { "type": "boolean" },
         "name": { "type": "string", "maxLength": 160 },
         "nameAr": { "type": "string", "maxLength": 160 },
         "category": { "type": "string", "maxLength": 64 },
+        "neighborhood": { "type": "string", "maxLength": 120 },
+        "neighborhoodAr": { "type": "string", "maxLength": 120 },
+        "isOpen": { "type": "boolean" },
+        "offersDelivery": { "type": "boolean" },
+        "isVerified": { "type": "boolean" },
+        "isSpotlight": { "type": "boolean" },
+        "activeListingsCount": { "type": "number" },
+        "rating": { "type": "number" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "address": { "type": "string", "maxLength": 240 },
+        "addressAr": { "type": "string", "maxLength": 240 },
+        "avatar": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "nameAr", "isVerified", "updatedAt"]
+    },
+    "MerchantPrivate": {
+      "title": "Private Merchant Business & Financial Record",
+      "description": "Sensitive restaurant business fields (IBAN, phone, notification email, username, commission, sales, subscription billing, push status) accessible only to Admins and the owning Merchant",
+      "type": "object",
+      "properties": {
+        "merchantId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "disabled": { "type": "boolean" },
+        "phone": { "type": "string", "maxLength": 32 },
+        "notificationEmail": { "type": "string", "maxLength": 200 },
+        "iban": { "type": "string", "maxLength": 64 },
         "commissionPercent": { "type": "number" },
+        "totalSalesFils": { "type": "number" },
+        "totalSalesAed": { "type": "number" },
         "subscriptionTier": { "type": "string", "enum": ["normal", "pro", "max", "custom"] },
         "subscriptionStatus": { "type": "string", "enum": ["active", "pending", "cancelled", "expired"] },
         "subscriptionStartedAt": { "type": "string", "maxLength": 64 },
@@ -151,15 +180,11 @@
         "lastSubscriptionPaymentId": { "type": "string", "maxLength": 160 },
         "lastSubscriptionAmountAed": { "type": "number" },
         "subscriptionPaymentProvider": { "type": "string", "enum": ["ziina", "stripe", "sandbox", "admin"] },
-        "isOpen": { "type": "boolean" },
-        "offersDelivery": { "type": "boolean" },
-        "isVerified": { "type": "boolean" },
-        "notificationEmail": { "type": "string", "maxLength": 200 },
         "pushEnabled": { "type": "boolean" },
         "pushSubscriptionCount": { "type": "number" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
-      "required": ["id", "name", "nameAr", "commissionPercent", "isVerified", "updatedAt"]
+      "required": ["merchantId", "updatedAt"]
     },
     "CommissionLog": {
       "title": "Commission Audit Log",
@@ -270,6 +295,60 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "orderId", "merchantId", "channel", "status", "createdAt"]
+    },
+    "TransactionLedgerEntry": {
+      "title": "Order Financial Transaction Ledger Entry",
+      "description": "Persistent per-order financial breakdown in integer UAE fils (sales, commission, loyalty points discount, VAT, and net settlement)",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "maxLength": 64 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "merchantId": { "type": "string", "maxLength": 128 },
+        "merchantName": { "type": "string", "maxLength": 160 },
+        "subtotalFils": { "type": "number" },
+        "serviceFeeFils": { "type": "number" },
+        "deliveryFeeFils": { "type": "number" },
+        "pointsDiscountFils": { "type": "number" },
+        "vatFils": { "type": "number" },
+        "totalCustomerPaidFils": { "type": "number" },
+        "commissionRatePercent": { "type": "number" },
+        "platformCommissionFils": { "type": "number" },
+        "merchantNetEarningsFils": { "type": "number" },
+        "merchantOwesPlatformFils": { "type": "number" },
+        "platformOwesMerchantFils": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 64 },
+        "orderStatus": { "type": "string", "maxLength": 32 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["orderId", "merchantId", "subtotalFils", "pointsDiscountFils", "commissionRatePercent", "platformCommissionFils", "orderStatus", "createdAt", "updatedAt"]
+    },
+    "MonthlyInvoice": {
+      "title": "Monthly Restaurant Commission Invoice",
+      "description": "Tracks monthly commission invoicing and payment collection status per restaurant with date and admin notes",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "month": { "type": "string", "maxLength": 16 },
+        "merchantId": { "type": "string", "maxLength": 128 },
+        "merchantName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending", "invoiced", "paid"] },
+        "ordersCount": { "type": "number" },
+        "grossSalesFils": { "type": "number" },
+        "commissionRatePercent": { "type": "number" },
+        "grossCommissionFils": { "type": "number" },
+        "pointsDiscountFils": { "type": "number" },
+        "netAmountDueFils": { "type": "number" },
+        "invoicedAt": { "type": "string", "maxLength": 64 },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "month", "merchantId", "status", "ordersCount", "grossSalesFils", "commissionRatePercent", "grossCommissionFils", "pointsDiscountFils", "netAmountDueFils", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -299,7 +378,11 @@
     },
     "/merchants/{merchantId}": {
       "schema": { "$ref": "#/entities/Merchant" },
-      "description": "Merchant directory, commission rates, Web Push status, and fallback notification email"
+      "description": "Public restaurant storefront info only (name, category, neighborhood, open/delivery status, location)"
+    },
+    "/merchants_private/{merchantId}": {
+      "schema": { "$ref": "#/entities/MerchantPrivate" },
+      "description": "Private restaurant financial, contact, commission, sales, and subscription fields locked strictly to Admins and the owning Merchant"
     },
     "/merchant_push_subscriptions/{subId}": {
       "schema": { "$ref": "#/entities/MerchantPushSubscription" },
@@ -328,6 +411,14 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Admin UID registry"
+    },
+    "/transaction_ledger/{orderId}": {
+      "schema": { "$ref": "#/entities/TransactionLedgerEntry" },
+      "description": "Persistent per-order financial ledger in integer fils readable by Admins and owning Merchant/Customer"
+    },
+    "/monthly_invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/MonthlyInvoice" },
+      "description": "Monthly restaurant commission invoice records managed by Admins and readable by owning Merchant"
     }
   }
 }

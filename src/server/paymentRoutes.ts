@@ -13,6 +13,7 @@ import {
   verifyAndActivateSubscriptionIntent,
   verifySubscriptionReturnIntent,
   cancelMerchantRecurringSubscription,
+  isOnlinePaymentsEnabled,
 } from './paymentService.ts';
 import {
   activateMerchantSubscription,
@@ -27,6 +28,19 @@ import type { RequestWithRawBody } from './app.ts';
 import type { SubscriptionTierId } from '../config/platformConfig.ts';
 
 const router = express.Router();
+
+// Global feature flag gate: block ALL payment, subscription, and webhook routes when ONLINE_PAYMENTS_ENABLED !== 'true'
+router.use((_req, res, next) => {
+  if (!isOnlinePaymentsEnabled()) {
+    return res.status(410).json({
+      success: false,
+      enabled: false,
+      onlinePaymentsEnabled: false,
+      error: 'Online payments are not enabled. All orders are paid directly at the restaurant.',
+    });
+  }
+  return next();
+});
 
 /**
  * 1. GET /api/payments/gateway-status
