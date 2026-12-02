@@ -39,7 +39,11 @@ import {
   RefreshCw,
   Send,
   AlertTriangle,
-  Package
+  Package,
+  Truck,
+  KeyRound,
+  Settings,
+  MapPin,
 } from 'lucide-react';
 import {
   MerchantListing,
@@ -62,7 +66,11 @@ import {
   updateMerchantPushStatusInFirestore,
   subscribeToSingleMerchantPrivate,
 } from '../firebase/db';
-import { getAuthHeaders } from '../firebase/authHeaders';
+import {
+  getAuthHeaders,
+  setPortalSessionToken,
+  clearPersistedPortalSessionToken,
+} from '../firebase/authHeaders';
 import {
   isWebPushSupported,
   isIosSafariNotStandalone,
@@ -91,7 +99,7 @@ interface MerchantWorkspaceProps {
   authenticatedMerchant?: MerchantAccountPublicInfo | null;
   merchantPartners?: MerchantPartner[];
   isMasterFounder?: boolean;
-  initialTab?: 'inventory' | 'live_orders' | 'settlements';
+  initialTab?: 'inventory' | 'live_orders' | 'settlements' | 'settings';
   onSelectMerchant?: (partner: MerchantPartner) => void;
   onToggleMerchantOpen?: (merchantId: string, isOpen: boolean) => void;
   onUpdateMerchantNotificationSettings?: (
@@ -100,6 +108,15 @@ interface MerchantWorkspaceProps {
       notificationEmail?: string;
       pushEnabled?: boolean;
       pushSubscriptionCount?: number;
+    }
+  ) => void;
+  onUpdateMerchantDeliverySettings?: (
+    merchantId: string,
+    updates: {
+      offersDelivery: boolean;
+      deliveryFeeFils: number;
+      minDeliveryOrderFils: number;
+      acceptsCardAtRestaurant: boolean;
     }
   ) => void;
   onUpdateStock: (id: string, delta: number) => void;
@@ -127,6 +144,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   onSelectMerchant,
   onToggleMerchantOpen,
   onUpdateMerchantNotificationSettings,
+  onUpdateMerchantDeliverySettings,
   onUpdateStock,
   onToggleStatus,
   onAddListing,
@@ -238,8 +256,35 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
   const [verifiedSuccess, setVerifiedSuccess] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [workspaceTab, setWorkspaceTab] = useState<'inventory' | 'live_orders' | 'settlements'>(initialTab);
+  const [workspaceTab, setWorkspaceTab] = useState<'inventory' | 'live_orders' | 'settlements' | 'settings'>(initialTab);
+  const [liveOrdersFilter, setLiveOrdersFilter] = useState<'active' | 'completed' | 'all'>('active');
   const [settlementPeriod, setSettlementPeriod] = useState<string>('all');
+
+  // Restaurant-own delivery settings state (NO Jeebly, NO platform online payment)
+  const [deliveryOffersToggle, setDeliveryOffersToggle] = useState<boolean>(
+    Boolean(activePartnerRecord?.offersDelivery)
+  );
+  const [deliveryFeeAedInput, setDeliveryFeeAedInput] = useState<string>(
+    String(filsToAed(activePartnerRecord?.deliveryFeeFils || 0))
+  );
+  const [minDeliveryOrderAedInput, setMinDeliveryOrderAedInput] = useState<string>(
+    String(filsToAed(activePartnerRecord?.minDeliveryOrderFils || 0))
+  );
+  const [acceptsCardToggle, setAcceptsCardToggle] = useState<boolean>(
+    activePartnerRecord?.acceptsCardAtRestaurant !== false
+  );
+  const [deliverySettingsSaving, setDeliverySettingsSaving] = useState(false);
+  const [deliverySettingsFeedback, setDeliverySettingsFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  // Change 6-digit PIN state
+  const [currentPinInput, setCurrentPinInput] = useState('');
+  const [newPinInput, setNewPinInput] = useState('');
+  const [confirmPinInput, setConfirmPinInput] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinFeedback, setPinFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [pushStatus, setPushStatus] = useState<{
     configured: boolean;
     enabled: boolean;
@@ -278,7 +323,18 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
 
   useEffect(() => {
     setFallbackEmailInput(activePartnerRecord?.notificationEmail || '');
-  }, [activePartnerRecord?.id, activePartnerRecord?.notificationEmail]);
+    setDeliveryOffersToggle(Boolean(activePartnerRecord?.offersDelivery));
+    setDeliveryFeeAedInput(String(filsToAed(activePartnerRecord?.deliveryFeeFils || 0)));
+    setMinDeliveryOrderAedInput(String(filsToAed(activePartnerRecord?.minDeliveryOrderFils || 0)));
+    setAcceptsCardToggle(activePartnerRecord?.acceptsCardAtRestaurant !== false);
+  }, [
+    activePartnerRecord?.id,
+    activePartnerRecord?.notificationEmail,
+    activePartnerRecord?.offersDelivery,
+    activePartnerRecord?.deliveryFeeFils,
+    activePartnerRecord?.minDeliveryOrderFils,
+    activePartnerRecord?.acceptsCardAtRestaurant,
+  ]);
 
   // Load real Web Push + Email Fallback status from server and inspect current device subscription
   const refreshPushNotificationStatus = async (merchantId: string) => {
@@ -302,9 +358,11 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         if (typeof data.notificationEmail === 'string' && data.notificationEmail) {
           setFallbackEmailInput((prev) => prev || data.notificationEmail);
         }
-        const serverEndpoints: string[] = Array.isArray(data.subscriptions)
-          ? data.subscriptions.map((s: { endpoint?: string }) => s.endpoint || '')
-          : [];
+        const serverEndpoints: string[] = Array.isArray(data.endpoints)
+          ? data.endpoints
+          : Array.isArray(data.subscriptions)
+            ? data.subscriptions.map((s: { endpoint?: string }) => s.endpoint || '')
+            : [];
         setThisDeviceSubscribed(Boolean(localSub && serverEndpoints.includes(localSub.endpoint)));
       } else {
         setThisDeviceSubscribed(Boolean(localSub));
@@ -315,10 +373,25 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     }
   };
 
+  const autoPromptedPushStoreRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!activeStoreId) return;
     void refreshPushNotificationStatus(activeStoreId);
   }, [activeStoreId]);
+
+  // Automatically prompt browser notification permission & register Web Push right after merchant enters portal
+  useEffect(() => {
+    if (!activeStoreId || !pushStatus.loaded || !pushStatus.configured) return;
+    if (thisDeviceSubscribed || pushLoading) return;
+    if (autoPromptedPushStoreRef.current === activeStoreId) return;
+    if (isIosSafariNotStandalone() || !isWebPushSupported()) return;
+    if (typeof Notification === 'undefined') return;
+    if (Notification.permission === 'denied') return;
+
+    autoPromptedPushStoreRef.current = activeStoreId;
+    void handleEnableOrderNotifications();
+  }, [activeStoreId, pushStatus.loaded, pushStatus.configured, thisDeviceSubscribed, pushLoading]);
 
   // Listen to real-time Service Worker Web Push messages while dashboard tab is open
   useEffect(() => {
@@ -504,11 +577,12 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         });
         return;
       }
+      const deliveredCount = Number(data.pushSentCount ?? data.sentCount ?? 0);
       setPushFeedback({
         ok: true,
         text: isArabic
-          ? `تم إرسال إشعار تجريبي بصوت واهتزاز إلى ${data.sentCount} جهاز ✓`
-          : `Test push notification sent to ${data.sentCount} subscribed device(s) ✓`,
+          ? `تم إرسال إشعار تجريبي بصوت واهتزاز إلى ${deliveredCount} جهاز ✓`
+          : `Test push notification sent to ${deliveredCount} subscribed device(s) ✓`,
       });
     } catch {
       setPushFeedback({
@@ -517,6 +591,134 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       });
     } finally {
       setPushTesting(false);
+    }
+  };
+
+  const handleSaveDeliverySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeStoreId) return;
+    setDeliverySettingsSaving(true);
+    setDeliverySettingsFeedback(null);
+    try {
+      const deliveryFeeFils = Math.max(0, aedToFils(parseFloat(deliveryFeeAedInput) || 0));
+      const minDeliveryOrderFils = Math.max(0, aedToFils(parseFloat(minDeliveryOrderAedInput) || 0));
+      const headers = await getAuthHeaders();
+      const res = await fetch(
+        `/api/finance/merchants/${encodeURIComponent(activeStoreId)}/delivery-settings`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            offersDelivery: deliveryOffersToggle,
+            deliveryFeeFils,
+            minDeliveryOrderFils,
+            acceptsCardAtRestaurant: acceptsCardToggle,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        setDeliverySettingsFeedback({
+          ok: false,
+          text:
+            data?.error ||
+            (isArabic ? 'تعذر حفظ إعدادات التوصيل.' : 'Could not save delivery settings.'),
+        });
+        return;
+      }
+      onUpdateMerchantDeliverySettings?.(activeStoreId, {
+        offersDelivery: deliveryOffersToggle,
+        deliveryFeeFils,
+        minDeliveryOrderFils,
+        acceptsCardAtRestaurant: acceptsCardToggle,
+      });
+      setDeliverySettingsFeedback({
+        ok: true,
+        text: isArabic
+          ? '✓ تم حفظ إعدادات التوصيل وطريقة الدفع بنجاح وتحديث صفحة متجرك فوراً.'
+          : '✓ Delivery & payment settings saved and published to your storefront immediately.',
+      });
+    } catch {
+      setDeliverySettingsFeedback({
+        ok: false,
+        text: isArabic ? 'تعذر الاتصال بالخادم.' : 'Network error while saving settings.',
+      });
+    } finally {
+      setDeliverySettingsSaving(false);
+    }
+  };
+
+  const handleChangeMerchantPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinFeedback(null);
+    const cleanCurrent = currentPinInput.trim();
+    const cleanNew = newPinInput.trim();
+    const cleanConfirm = confirmPinInput.trim();
+
+    if (!cleanCurrent) {
+      setPinFeedback({
+        ok: false,
+        text: isArabic ? 'يرجى إدخال الرمز الحالي.' : 'Please enter your current PIN.',
+      });
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanNew)) {
+      setPinFeedback({
+        ok: false,
+        text: isArabic
+          ? 'يجب أن يتكوّن الرمز الجديد من 6 أرقام بالضبط.'
+          : 'New PIN must be exactly 6 digits.',
+      });
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setPinFeedback({
+        ok: false,
+        text: isArabic ? 'الرمز الجديد وتأكيده غير متطابقين.' : 'New PIN and confirmation do not match.',
+      });
+      return;
+    }
+
+    setPinSaving(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/auth/merchant-change-pin', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          currentPin: cleanCurrent,
+          newPin: cleanNew,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        setPinFeedback({
+          ok: false,
+          text:
+            data?.error ||
+            (isArabic ? 'تعذر تغيير الرمز السري.' : 'Could not update your PIN.'),
+        });
+        return;
+      }
+      if (data.portalToken) {
+        setPortalSessionToken(data.portalToken, true);
+      }
+      setCurrentPinInput('');
+      setNewPinInput('');
+      setConfirmPinInput('');
+      setPinFeedback({
+        ok: true,
+        text: isArabic
+          ? '✓ تم تحديث رمزك السري (6 أرقام) بنجاح وبقي جهازك مسجل الدخول.'
+          : '✓ Your 6-digit PIN was updated and this device stays signed in.',
+      });
+    } catch {
+      setPinFeedback({
+        ok: false,
+        text: isArabic ? 'تعذر الاتصال بالخادم.' : 'Network error while updating PIN.',
+      });
+    } finally {
+      setPinSaving(false);
     }
   };
 
@@ -932,6 +1134,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
     expiryHours: 4,
     allergens: '',
     ingredients: '',
+    deliveryAvailable: Boolean(activePartnerRecord?.offersDelivery),
   });
 
   // Sync form restaurant defaults whenever the selected/authenticated store updates
@@ -1031,6 +1234,10 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       expiryHours: remainingHours,
       allergens: item.allergens ? item.allergens.join(', ') : '',
       ingredients: item.ingredients || '',
+      deliveryAvailable:
+        typeof item.deliveryAvailable === 'boolean'
+          ? item.deliveryAvailable
+          : Boolean(activePartnerRecord?.offersDelivery),
     });
     setShowBroadcastModal(true);
   };
@@ -1105,6 +1312,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         allergens: parsedAllergens,
         ingredients: formData.ingredients,
         ingredientsAr: formData.ingredients,
+        deliveryAvailable: formData.deliveryAvailable,
       });
     } else {
       onAddListing({
@@ -1125,6 +1333,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         allergens: parsedAllergens,
         ingredients: formData.ingredients,
         ingredientsAr: formData.ingredients,
+        deliveryAvailable: formData.deliveryAvailable,
         status: 'active',
       });
     }
@@ -1148,6 +1357,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
       expiryHours: 4,
       allergens: '',
       ingredients: '',
+      deliveryAvailable: Boolean(activePartnerRecord?.offersDelivery),
     });
     setShowBroadcastModal(false);
   };
@@ -1339,10 +1549,50 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
           <button
             type="button"
             onClick={stopKitchenAlarm}
-            className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-[#F4C430] hover:bg-amber-300 text-[#1C1917] font-headline font-black text-sm shadow-xl flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shrink-0"
+            className="w-full sm:w-auto min-h-[48px] px-6 py-3.5 rounded-xl bg-[#F4C430] hover:bg-amber-300 text-[#1C1917] font-headline font-black text-sm shadow-xl flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shrink-0"
           >
             <BellOff className="w-5 h-5" />
             <span>{isArabic ? 'إيقاف الرنة وتأكيد الاستلام 🔕' : 'Stop Alarm & Acknowledge 🔕'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* PERSISTENT TOP WARNING BANNER WHEN ORDER NOTIFICATIONS ARE OFF ON THIS DEVICE */}
+      {activeStoreId && pushStatus.loaded && !thisDeviceSubscribed && (
+        <div className="rounded-2xl bg-amber-50 border-2 border-amber-400 p-4 sm:p-5 shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-xl bg-amber-200 text-amber-900 flex items-center justify-center shrink-0">
+              <BellOff className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-headline font-extrabold text-sm sm:text-base text-amber-950">
+                {isArabic
+                  ? '⚠️ إشعارات الطلبات متوقفة على هذا الجهاز — اضغط لتفعيلها حتى لا تفوّت أي طلب!'
+                  : '⚠️ Order Notifications are OFF on this device — tap to enable so you never miss an order!'}
+              </h3>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                {isIosSafariNotStandalone()
+                  ? isArabic
+                    ? 'على جهاز iPhone: اضغط زر المشاركة في Safari ← «إضافة إلى الشاشة الرئيسية» (Add to Home Screen)، ثم افتح التطبيق المثبّت واضغط تفعيل الإشعارات. أثناء فتح شاشة «الطلبات الحية» سيعمل التنبيه الصوتي العالي تلقائياً.'
+                    : 'On iPhone: tap Safari Share → Add to Home Screen first, then open the installed app and tap Enable. While Live Orders is open, the loud kitchen alarm rings automatically.'
+                  : isArabic
+                    ? 'تفعيل الإشعارات يرسل لك تنبيهاً فورياً بالصوت والاهتزاز حتى لو كان المتصفح مغلقاً. كما يعمل التنبيه الصوتي العالي تلقائياً أثناء فتح تبويب الطلبات الحية.'
+                    : 'Enabling notifications sends instant alerts with sound even when the browser is closed. Keeping Live Orders open also plays the loud kitchen alarm automatically.'}
+              </p>
+              {pushFeedback && !pushFeedback.ok && (
+                <p className="text-xs font-bold text-red-700 pt-0.5">{pushFeedback.text}</p>
+              )}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={pushLoading}
+            onClick={() => void handleEnableOrderNotifications()}
+            className="w-full md:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-headline font-bold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            {pushLoading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <BellRing className="w-4 h-4" />}
+            <span>{isArabic ? 'تفعيل الإشعارات الآن' : 'Enable Notifications Now'}</span>
           </button>
         </div>
       )}
@@ -1510,12 +1760,15 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
 
           <button
             type="button"
-            onClick={onLogout}
-            className="flex-1 md:flex-initial h-11 px-4 rounded-xl bg-[#FAF7F2] hover:bg-stone-200 border border-[#EAE4DC] text-stone-800 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            title={lang === 'ar' ? 'تسجيل الخروج' : 'Logout'}
+            onClick={() => {
+              clearPersistedPortalSessionToken();
+              onLogout();
+            }}
+            className="flex-1 md:flex-initial min-h-[44px] h-11 px-4 rounded-xl bg-[#FAF7F2] hover:bg-stone-200 border border-[#EAE4DC] text-stone-800 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+            title={lang === 'ar' ? 'تسجيل الخروج من هذا الجهاز' : 'Sign out of this device'}
           >
             <Lock className="w-3.5 h-3.5 text-[#DC2626]" />
-            <span>{isArabic ? 'خروج' : 'Logout'}</span>
+            <span>{isArabic ? 'خروج من هذا الجهاز' : 'Sign out of device'}</span>
           </button>
         </div>
       </div>
@@ -1654,8 +1907,9 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
           </button>
 
           <button
+            type="button"
             onClick={() => setWorkspaceTab('settlements')}
-            className={`px-4 py-2.5 rounded-xl font-headline font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl font-headline font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
               workspaceTab === 'settlements'
                 ? 'bg-amber-400 text-stone-950 shadow-md'
                 : 'bg-white text-[#64748B] hover:text-[#0F172A] border border-slate-200'
@@ -1663,6 +1917,19 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
           >
             <Banknote className="w-4 h-4 text-[#059669]" />
             <span>{isArabic ? 'كشف العمولة والمبيعات المكتملة' : 'Commission Statement'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWorkspaceTab('settings')}
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl font-headline font-bold text-xs flex items-center gap-2 transition-all cursor-pointer ${
+              workspaceTab === 'settings'
+                ? 'bg-emerald-700 text-white shadow-md'
+                : 'bg-white text-[#64748B] hover:text-[#0F172A] border border-slate-200'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            <span>{isArabic ? 'إعدادات التوصيل والرمز' : 'Delivery & PIN Settings'}</span>
           </button>
         </div>
 
@@ -2169,11 +2436,54 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
             </div>
           </div>
 
+          {/* Single-Scroll Filter Tabs for Live Orders (Active / Completed / All) */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {([
+              {
+                id: 'active' as const,
+                ar: `النشطة (${orders.filter((o) => !isOrderCompleted(o) && o.status !== 'cancelled' && o.workflowStatus !== 'cancelled').length})`,
+                en: `Active (${orders.filter((o) => !isOrderCompleted(o) && o.status !== 'cancelled' && o.workflowStatus !== 'cancelled').length})`,
+              },
+              {
+                id: 'completed' as const,
+                ar: `المكتملة (${orders.filter((o) => isOrderCompleted(o)).length})`,
+                en: `Completed (${orders.filter((o) => isOrderCompleted(o)).length})`,
+              },
+              {
+                id: 'all' as const,
+                ar: `الكل (${orders.length})`,
+                en: `All (${orders.length})`,
+              },
+            ]).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setLiveOrdersFilter(tab.id)}
+                className={`min-h-[44px] px-4 rounded-xl text-xs font-bold border transition-all cursor-pointer shrink-0 ${
+                  liveOrdersFilter === tab.id
+                    ? 'bg-[#DC2626] text-white border-[#DC2626] shadow-xs'
+                    : 'bg-white text-[#57534E] border-[#EAE4DC] hover:bg-[#FAF7F2]'
+                }`}
+              >
+                {isArabic ? tab.ar : tab.en}
+              </button>
+            ))}
+          </div>
+
           {/* Orders Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {orders.map((order) => {
+            {orders
+              .filter((o) => {
+                const done = isOrderCompleted(o);
+                const cancelled = o.status === 'cancelled' || o.workflowStatus === 'cancelled';
+                if (liveOrdersFilter === 'active') return !done && !cancelled;
+                if (liveOrdersFilter === 'completed') return done;
+                return true;
+              })
+              .map((order) => {
               const isCollected = isOrderCompleted(order);
               const isCancelled = order.status === 'cancelled' || order.workflowStatus === 'cancelled';
+              const isDeliveryOrder = order.fulfillmentType === 'delivery';
               const title = isArabic ? order.item.title.ar : order.item.title.en;
               const currentStatus = isCancelled
                 ? 'cancelled'
@@ -2184,13 +2494,19 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
               const statusLabel =
                 currentStatus === 'placed' || currentStatus === 'new'
                   ? isArabic ? 'تم الطلب (جديد)' : 'PLACED'
-                  : currentStatus === 'accepted' || currentStatus === 'preparing'
+                  : currentStatus === 'accepted'
                     ? isArabic ? 'مقبول' : 'ACCEPTED'
-                    : currentStatus === 'ready'
-                      ? isArabic ? 'جاهز للاستلام' : 'READY'
-                      : currentStatus === 'completed'
-                        ? isArabic ? 'مكتمل' : 'COMPLETED'
-                        : isArabic ? 'ملغي' : 'CANCELLED';
+                    : currentStatus === 'preparing'
+                      ? isArabic ? 'قيد التحضير' : 'PREPARING'
+                      : currentStatus === 'out_for_delivery'
+                        ? isArabic ? 'في الطريق للتوصيل' : 'OUT FOR DELIVERY'
+                        : currentStatus === 'ready'
+                          ? isDeliveryOrder
+                            ? isArabic ? 'جاهز للتوصيل' : 'READY FOR DELIVERY'
+                            : isArabic ? 'جاهز للاستلام' : 'READY'
+                          : currentStatus === 'completed'
+                            ? isArabic ? 'مكتمل' : 'COMPLETED'
+                            : isArabic ? 'ملغي' : 'CANCELLED';
 
               return (
                 <div 
@@ -2229,16 +2545,46 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                     </p>
                   </div>
 
-                  {/* Fulfillment mode: Direct Restaurant Pickup */}
-                  <div className="p-2.5 rounded-lg text-xs font-semibold flex items-center justify-between bg-emerald-50 text-emerald-900 border border-emerald-200">
+                  {/* Fulfillment mode: Direct Pickup OR Restaurant-Own Delivery */}
+                  <div
+                    className={`p-2.5 rounded-lg text-xs font-semibold flex items-center justify-between border ${
+                      isDeliveryOrder
+                        ? 'bg-red-50 text-[#9E1B28] border-red-200'
+                        : 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                    }`}
+                  >
                     <div className="flex items-center gap-2">
-                      <Store className="w-4 h-4 text-emerald-600" />
-                      <span>{isArabic ? 'استلام مباشر من المطعم' : 'Direct Restaurant Pickup'}</span>
+                      {isDeliveryOrder ? (
+                        <Truck className="w-4 h-4 text-[#9E1B28]" />
+                      ) : (
+                        <Store className="w-4 h-4 text-emerald-600" />
+                      )}
+                      <span>
+                        {isDeliveryOrder
+                          ? isArabic
+                            ? 'توصيل بواسطة المطعم'
+                            : 'Restaurant Delivery'
+                          : isArabic
+                            ? 'استلام مباشر من المطعم'
+                            : 'Direct Restaurant Pickup'}
+                      </span>
                     </div>
                     <span className="font-metric text-[11px] font-bold">
                       {order.pickupStart} - {order.pickupEnd}
                     </span>
                   </div>
+
+                  {isDeliveryOrder && order.deliveryAddress && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 flex items-start gap-2">
+                      <MapPin className="w-3.5 h-3.5 text-[#9E1B28] shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold block">
+                          {isArabic ? 'عنوان التوصيل:' : 'Delivery Address:'}
+                        </span>
+                        <span>{order.deliveryAddress}</span>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Payment Method & Pay-at-Restaurant Commission Breakdown */}
                   {(() => {
@@ -2251,7 +2597,13 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                             {isArabic ? 'طريقة الدفع:' : 'Payment:'}
                           </span>
                           <span className="font-bold px-2 py-0.5 rounded text-[10px] text-amber-900 bg-amber-100 border border-amber-300">
-                            {isArabic ? 'الدفع عند المطعم' : 'Pay at Restaurant'}
+                            {isDeliveryOrder
+                              ? isArabic
+                                ? 'الدفع عند التوصيل'
+                                : 'Pay on Delivery'
+                              : isArabic
+                                ? 'الدفع عند المطعم'
+                                : 'Pay at Restaurant'}
                           </span>
                         </div>
 
@@ -2304,11 +2656,17 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#78716C]">{isArabic ? 'الهاتف:' : 'Phone:'}</span>
-                      <span className="font-metric font-semibold text-[#1C1917]" dir="ltr">{order.customerPhone || '—'}</span>
+                      <a
+                        href={`tel:${(order.customerPhone || '').replace(/\s+/g, '')}`}
+                        className="font-metric font-bold text-[#059669] underline"
+                        dir="ltr"
+                      >
+                        {order.customerPhone || '—'}
+                      </a>
                     </div>
                   </div>
 
-                  {/* Simplified Order Stages: Placed -> Accepted -> Ready -> Completed / Cancelled */}
+                  {/* Live Order Stages: Accept -> Preparing -> Ready / Out for delivery -> Completed */}
                   <div className="space-y-2 pt-1 border-t border-[#EAE4DC]">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold text-[#78716C] uppercase tracking-wider block">
@@ -2320,12 +2678,12 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                     </div>
 
                     {!isCancelled && (
-                      <div className="grid grid-cols-3 gap-1.5 text-center">
+                      <div className="grid grid-cols-2 gap-1.5 text-center">
                         <button
                           type="button"
                           onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'accepted')}
-                          className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
-                            currentStatus === 'accepted' || currentStatus === 'preparing'
+                          className={`min-h-[44px] py-2 px-2 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                            currentStatus === 'accepted'
                               ? 'bg-amber-400 text-stone-950 border-amber-500 shadow-xs'
                               : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
                           }`}
@@ -2335,20 +2693,41 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'ready')}
-                          className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
-                            currentStatus === 'ready'
+                          onClick={() => onUpdateOrderStatus && onUpdateOrderStatus(order.id, 'preparing')}
+                          className={`min-h-[44px] py-2 px-2 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                            currentStatus === 'preparing'
+                              ? 'bg-orange-500 text-white border-orange-600 shadow-xs'
+                              : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-orange-50'
+                          }`}
+                        >
+                          {isArabic ? 'قيد التحضير 👨‍🍳' : 'Preparing 👨‍🍳'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateOrderStatus &&
+                            onUpdateOrderStatus(order.id, isDeliveryOrder ? 'out_for_delivery' : 'ready')
+                          }
+                          className={`min-h-[44px] py-2 px-2 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                            currentStatus === 'ready' || currentStatus === 'out_for_delivery'
                               ? 'bg-amber-500 text-white border-amber-600 shadow-xs'
                               : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-amber-50'
                           }`}
                         >
-                          {isArabic ? 'جاهز 📦' : 'Ready 📦'}
+                          {isDeliveryOrder
+                            ? isArabic
+                              ? 'في الطريق 🚗'
+                              : 'Out for delivery 🚗'
+                            : isArabic
+                              ? 'جاهز 📦'
+                              : 'Ready 📦'}
                         </button>
 
                         <button
                           type="button"
                           onClick={() => onMarkOrderCollected(order.id)}
-                          className={`py-2 px-1 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
+                          className={`min-h-[44px] py-2 px-2 rounded-lg text-[11px] font-bold transition-all border cursor-pointer ${
                             isCollected
                               ? 'bg-[#059669] text-white border-emerald-600 shadow-xs'
                               : 'bg-white text-stone-700 border-[#EAE4DC] hover:bg-emerald-50'
@@ -2364,13 +2743,17 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   <div className="pt-1">
                     <a
                       href={`https://wa.me/${(order.customerPhone || '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                        isArabic
-                          ? `مرحباً ${order.customerName || 'عزيزنا الزبون'}! طلبك برمز الاستلام ${pickupCode6} من (${activeStoreNameAr || 'فلاستر'}) أصبح جاهزاً للاستلام خلال (${order.pickupStart} - ${order.pickupEnd}). الدفع عند المطعم. نتطلع لاستقبالك!`
-                          : `Hello ${order.customerName || 'customer'}! Your order (6-digit pickup code ${pickupCode6}) from ${activeStoreNameEn || 'our restaurant'} is ready for pickup during ${order.pickupStart}-${order.pickupEnd}. Pay directly at the restaurant. See you soon!`
+                        isDeliveryOrder
+                          ? isArabic
+                            ? `مرحباً ${order.customerName || 'عزيزنا الزبون'}! طلبك (#${pickupCode6}) من (${activeStoreNameAr || 'فلاستر'}) في الطريق للتوصيل الآن. الدفع عند الاستلام.`
+                            : `Hello ${order.customerName || 'customer'}! Your order (#${pickupCode6}) from ${activeStoreNameEn || 'our restaurant'} is on its way for delivery. Pay upon delivery.`
+                          : isArabic
+                            ? `مرحباً ${order.customerName || 'عزيزنا الزبون'}! طلبك برمز الاستلام ${pickupCode6} من (${activeStoreNameAr || 'فلاستر'}) أصبح جاهزاً للاستلام خلال (${order.pickupStart} - ${order.pickupEnd}). الدفع عند المطعم. نتطلع لاستقبالك!`
+                            : `Hello ${order.customerName || 'customer'}! Your order (6-digit pickup code ${pickupCode6}) from ${activeStoreNameEn || 'our restaurant'} is ready for pickup during ${order.pickupStart}-${order.pickupEnd}. Pay directly at the restaurant. See you soon!`
                       )}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="w-full py-2 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#059669] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      className="w-full min-h-[44px] py-2 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#059669] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
                       <span>{isArabic ? 'إرسال إشعار للزبون بالواتساب' : 'WhatsApp Customer'}</span>
@@ -2605,6 +2988,247 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
         </div>
       )}
 
+      {/* TAB 4: Restaurant-Own Delivery Settings & 6-Digit PIN Management */}
+      {workspaceTab === 'settings' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-in fade-in">
+          {/* Card 1: Optional Restaurant-Own Delivery Settings */}
+          <form
+            onSubmit={handleSaveDeliverySettings}
+            className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-6 shadow-xs space-y-5"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-xl bg-red-100 text-[#9E1B28] flex items-center justify-center shrink-0">
+                <Truck className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-headline font-bold text-base text-[#1C1917]">
+                  {isArabic ? 'إعدادات التوصيل الخاص بالمطعم (اختياري)' : 'Restaurant-Own Delivery Settings (Optional)'}
+                </h3>
+                <p className="text-xs text-[#78716C] mt-0.5 leading-relaxed">
+                  {isArabic
+                    ? 'في حال كان لديك سائق توصيل خاص بمطعمك، يمكنك تفعيل التوصيل وتحديد رسومه. عمولة فلاستر تُحسب على قيمة الطعام فقط ولا تُحسب على رسوم التوصيل.'
+                    : 'If your restaurant operates its own delivery driver, enable delivery and set your fee. Flaster commission applies strictly to food items (never on delivery fees).'}
+                </p>
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between gap-3 p-4 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] cursor-pointer min-h-[56px]">
+              <div>
+                <span className="font-bold text-xs text-[#1C1917] block">
+                  {isArabic ? 'تفعيل التوصيل بواسطة مطعمنا' : 'Offer Restaurant-Own Delivery'}
+                </span>
+                <span className="text-[11px] text-[#78716C]">
+                  {isArabic
+                    ? 'يظهر للعميل خيار التوصيل بجانب الاستلام من المطعم'
+                    : 'Shows customers a Delivery option alongside Pickup'}
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={deliveryOffersToggle}
+                onChange={(e) => setDeliveryOffersToggle(e.target.checked)}
+                className="w-5 h-5 accent-[#9E1B28] cursor-pointer"
+              />
+            </label>
+
+            {deliveryOffersToggle && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                    {isArabic ? 'رسوم التوصيل (د.إ)' : 'Delivery Fee (AED)'}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    dir="ltr"
+                    value={deliveryFeeAedInput}
+                    onChange={(e) => setDeliveryFeeAedInput(e.target.value)}
+                    className="w-full h-11 px-3 rounded-xl bg-white border border-[#EAE4DC] text-sm font-metric text-[#1C1917]"
+                  />
+                  <span className="text-[10px] text-[#78716C]">
+                    {isArabic ? '0 = توصيل مجاني' : '0 = Free delivery'}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                    {isArabic ? 'الحد الأدنى لطلب التوصيل (د.إ)' : 'Minimum Order for Delivery (AED)'}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    dir="ltr"
+                    value={minDeliveryOrderAedInput}
+                    onChange={(e) => setMinDeliveryOrderAedInput(e.target.value)}
+                    className="w-full h-11 px-3 rounded-xl bg-white border border-[#EAE4DC] text-sm font-metric text-[#1C1917]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <label className="flex items-center justify-between gap-3 p-4 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] cursor-pointer min-h-[56px]">
+              <div>
+                <span className="font-bold text-xs text-[#1C1917] block">
+                  {isArabic ? 'نقبل البطاقة (جهاز POS) عند المطعم / السائق' : 'Accept Card Machine (POS) at Counter / Driver'}
+                </span>
+                <span className="text-[11px] text-[#78716C]">
+                  {isArabic
+                    ? 'يوضح للزبون إمكانية الدفع نقداً أو بالبطاقة لديكم'
+                    : 'Lets customers know they can pay by cash or your card machine'}
+                </span>
+              </div>
+              <input
+                type="checkbox"
+                checked={acceptsCardToggle}
+                onChange={(e) => setAcceptsCardToggle(e.target.checked)}
+                className="w-5 h-5 accent-[#059669] cursor-pointer"
+              />
+            </label>
+
+            {deliverySettingsFeedback && (
+              <div
+                className={`p-3 rounded-xl text-xs font-bold border ${
+                  deliverySettingsFeedback.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {deliverySettingsFeedback.text}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={deliverySettingsSaving}
+              className="w-full min-h-[48px] rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] text-white font-headline font-bold text-xs cursor-pointer disabled:opacity-50"
+            >
+              {deliverySettingsSaving
+                ? isArabic
+                  ? 'جاري الحفظ...'
+                  : 'Saving...'
+                : isArabic
+                  ? 'حفظ إعدادات التوصيل والدفع'
+                  : 'Save Delivery & Payment Settings'}
+            </button>
+          </form>
+
+          {/* Card 2: Change 6-Digit PIN & Device Session Control */}
+          <form
+            onSubmit={handleChangeMerchantPin}
+            className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-6 shadow-xs space-y-5 flex flex-col justify-between"
+          >
+            <div className="space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-900 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-headline font-bold text-base text-[#1C1917]">
+                    {isArabic ? 'تغيير الرمز السري (6 أرقام) وإدارة الجهاز' : 'Change 6-Digit PIN & Device Session'}
+                  </h3>
+                  <p className="text-xs text-[#78716C] mt-0.5 leading-relaxed">
+                    {isArabic
+                      ? 'يبقى هذا الجهاز مسجل الدخول حتى 90 يوماً لراحتك. يمكنك تغيير الرمز السري إلى 6 أرقام سهلة التذكر في أي وقت.'
+                      : 'This device stays signed in for up to 90 days. Change your PIN to a memorable 6-digit code at any time.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                    {isArabic ? 'الرمز السري الحالي' : 'Current PIN'}
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    dir="ltr"
+                    value={currentPinInput}
+                    onChange={(e) => setCurrentPinInput(e.target.value)}
+                    placeholder="••••••"
+                    className="w-full h-11 px-3 rounded-xl bg-white border border-[#EAE4DC] text-sm font-metric tracking-widest"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                      {isArabic ? 'الرمز الجديد (6 أرقام)' : 'New 6-Digit PIN'}
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      dir="ltr"
+                      value={newPinInput}
+                      onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456"
+                      className="w-full h-11 px-3 rounded-xl bg-white border border-[#EAE4DC] text-sm font-metric tracking-widest"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1C1917] mb-1">
+                      {isArabic ? 'تأكيد الرمز الجديد' : 'Confirm New PIN'}
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={6}
+                      dir="ltr"
+                      value={confirmPinInput}
+                      onChange={(e) => setConfirmPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="123456"
+                      className="w-full h-11 px-3 rounded-xl bg-white border border-[#EAE4DC] text-sm font-metric tracking-widest"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {pinFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-bold border ${
+                    pinFeedback.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {pinFeedback.text}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2.5 pt-2">
+              <button
+                type="submit"
+                disabled={pinSaving}
+                className="w-full min-h-[48px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-headline font-bold text-xs cursor-pointer disabled:opacity-50"
+              >
+                {pinSaving
+                  ? isArabic
+                    ? 'جاري التحديث...'
+                    : 'Updating PIN...'
+                  : isArabic
+                    ? 'حفظ الرمز السري الجديد (6 أرقام)'
+                    : 'Save New 6-Digit PIN'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearPersistedPortalSessionToken();
+                  onLogout();
+                }}
+                className="w-full min-h-[44px] rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] font-bold text-xs cursor-pointer"
+              >
+                {isArabic ? 'تسجيل الخروج من هذا الجهاز' : 'Sign out of this device'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Broadcast Surplus Batch Modal */}
       {showBroadcastModal && (
         <div 
@@ -2635,14 +3259,14 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* High-visibility Close Button */}
+              {/* High-visibility Close Button (>=44x44px) */}
               <button
                 type="button"
                 onClick={() => {
                   setEditingListingId(null);
                   setShowBroadcastModal(false);
                 }}
-                className="w-9 h-9 rounded-full bg-white border border-[#EAE4DC] text-stone-600 hover:text-stone-900 hover:bg-stone-100 flex items-center justify-center cursor-pointer shadow-xs transition-colors shrink-0"
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-white border border-[#EAE4DC] text-stone-600 hover:text-stone-900 hover:bg-stone-100 flex items-center justify-center cursor-pointer shadow-xs transition-colors shrink-0"
                 title={isArabic ? 'إغلاق وخروج' : 'Close & Exit'}
               >
                 <X className="w-5 h-5" />
@@ -3120,6 +3744,33 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   </div>
                 </div>
 
+                {/* 8. Per-Dish Delivery Toggle (when restaurant offers its own delivery) */}
+                <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] cursor-pointer min-h-[52px]">
+                  <div className="flex items-center gap-2.5">
+                    <Truck className="w-4 h-4 text-[#9E1B28] shrink-0" />
+                    <div>
+                      <span className="font-bold text-xs text-[#1C1917] block">
+                        {isArabic ? 'متاح لتوصيل المطعم لهذا الصنف' : 'Available for restaurant delivery'}
+                      </span>
+                      <span className="text-[10px] text-[#78716C]">
+                        {activePartnerRecord?.offersDelivery
+                          ? isArabic
+                            ? 'يظهر للزبون خيار التوصيل عند طلب هذا الصنف'
+                            : 'Customers can select restaurant delivery for this item'
+                          : isArabic
+                            ? 'فعّل توصيل المطعم من تبويب «إعدادات التوصيل» ليظهر للزبائن'
+                            : 'Enable restaurant delivery in Delivery Settings to activate'}
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={formData.deliveryAvailable}
+                    onChange={(e) => setFormData({ ...formData, deliveryAvailable: e.target.checked })}
+                    className="w-5 h-5 accent-[#9E1B28] cursor-pointer"
+                  />
+                </label>
+
               </div>
 
               {/* Sticky Form Footer with Inline Validation Error, Close, and Submit Actions */}
@@ -3201,7 +3852,7 @@ export const MerchantWorkspace: React.FC<MerchantWorkspaceProps> = ({
                   setVerifiedSuccess(null);
                   setVerifyError(null);
                 }}
-                className="w-9 h-9 rounded-full bg-white border border-[#EAE4DC] flex items-center justify-center text-stone-600 hover:text-stone-950 hover:bg-stone-100 cursor-pointer shadow-xs shrink-0"
+                className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-white border border-[#EAE4DC] flex items-center justify-center text-stone-600 hover:text-stone-950 hover:bg-stone-100 cursor-pointer shadow-xs shrink-0"
                 title={isArabic ? 'إغلاق وخروج' : 'Close & Exit'}
               >
                 <X className="w-5 h-5" />

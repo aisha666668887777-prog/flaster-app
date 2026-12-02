@@ -129,15 +129,13 @@ export interface PlatformSettings {
   businessName: string;
   businessNameEn?: string;
   businessNameAr: string;
-  trn: string; // UAE Tax Registration Number (15 digits). Empty string if not registered yet.
   supportPhoneE164: string; // e.g. "+971504116994" (no spaces for tel: links)
   supportWhatsappDigits: string; // e.g. "971504116994"
   supportEmail: string;
-  vatRatePercent: number; // 5% UAE VAT included in prices
   defaultCommissionPercent: number; // Default fallback commission %
   minCommissionPercent: number; // 0%
   maxCommissionPercent: number; // 100%
-  welcomeBonusPoints: number; // 90 points awarded upon signup
+  welcomeBonusPoints: number; // Points awarded upon signup / first order
   pointsPerAed: number; // 100 points = 1 AED (1 point = 1 fil)
   sequentialInvoiceCounter: number;
   /**
@@ -151,15 +149,13 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   businessName: 'Flaster',
   businessNameEn: 'Flaster Smart Food Rescue LLC',
   businessNameAr: 'فلاستر',
-  trn: '', // When empty -> label receipt as "Receipt" instead of "Tax Invoice"
   supportPhoneE164: '+971504116994',
   supportWhatsappDigits: '971504116994',
   supportEmail: 'support@flaster.ae',
-  vatRatePercent: 5,
   defaultCommissionPercent: 15,
   minCommissionPercent: 0,
   maxCommissionPercent: 100,
-  welcomeBonusPoints: 90,
+  welcomeBonusPoints: 500,
   pointsPerAed: 100,
   sequentialInvoiceCounter: 1001,
 };
@@ -421,24 +417,6 @@ export function filsToAed(fils: number): number {
 export function formatFilsToAedString(fils: number): string {
   if (!Number.isFinite(fils)) return '0.00';
   return (Math.round(fils) / 100).toFixed(2);
-}
-
-/**
- * Prices include 5% UAE VAT:
- * VAT = totalFils * 5 / 105 (rounded to nearest integer fil)
- */
-export function calculateIncludedVatFils(totalFils: number, vatRatePercent: number = 5): number {
-  if (!Number.isFinite(totalFils) || totalFils <= 0) return 0;
-  return Math.round((Math.round(totalFils) * vatRatePercent) / (100 + vatRatePercent));
-}
-
-/**
- * Net amount excluding 5% included VAT in integer fils
- */
-export function calculateNetExclVatFils(totalFils: number): number {
-  if (!Number.isFinite(totalFils) || totalFils <= 0) return 0;
-  const roundedTotal = Math.round(totalFils);
-  return roundedTotal - calculateIncludedVatFils(roundedTotal);
 }
 
 /**

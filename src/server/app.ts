@@ -11,6 +11,7 @@ import loyaltyRoutes from './loyaltyRoutes.ts';
 import regionRoutes from './regionRoutes.ts';
 import categoryRoutes from './categoryRoutes.ts';
 import pushRoutes from './pushRoutes.ts';
+import analyticsRoutes from './analyticsRoutes.ts';
 import { getPilotReadinessReport, PILOT_STORES_RAK } from './pilotConfig.ts';
 import {
   globalApiRateLimiter,
@@ -22,7 +23,7 @@ import { sendAdminAlertEmail } from './emailService.ts';
 import { requireAdminAuth } from './adminAuth.ts';
 
 function readServerAppVersion(): { version: string; buildId: string } {
-  let pkgVersion = '1.4.0';
+  let pkgVersion = '1.5.0';
   try {
     const pkgPath = path.resolve(process.cwd(), 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -156,6 +157,7 @@ export function createServer() {
     '/api/regions',
     '/api/categories',
     '/api/pilot',
+    '/api/analytics',
   ];
 
   // Normalize dynamic IDs in API paths so duplicate errors on the same route group together
@@ -271,6 +273,9 @@ export function createServer() {
 
   // Mount Dynamic Core Application Categories
   app.use('/api/categories', categoryRoutes);
+
+  // Mount Aggregated Customer Insights & Admin Users routes
+  app.use('/api/analytics', analyticsRoutes);
 
   // Mount Pilot Launch & Readiness routes (Admin-only)
   app.get('/api/pilot/readiness', requireAdminAuth, (_req, res) => {

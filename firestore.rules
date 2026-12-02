@@ -144,7 +144,7 @@ service cloud.firestore {
           'platformLoyaltyExpenseFils', 'vatFils', 'totalFils', 'status', 'workflowStatus',
           'fulfillmentType', 'paymentMethod', 'paymentStatus', 'paymentTransactionId', 'paymentGateway',
           'refundStatus', 'refundReason', 'refundedAt', 'merchantNotes', 'cancellationReason',
-          'completedAt', 'verifiedBy', 'pickupCode', 'pickupCodeHash', 'createdAt', 'updatedAt'
+          'acceptedAt', 'completedAt', 'verifiedBy', 'pickupCode', 'pickupCodeHash', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
@@ -152,7 +152,8 @@ service cloud.firestore {
         data.totalFils is int && data.totalFils >= 0 &&
         (!('subtotalFils' in data) || (data.subtotalFils is int && data.subtotalFils >= 0)) &&
         (!('serviceFeeFils' in data) || (data.serviceFeeFils is int && data.serviceFeeFils >= 0)) &&
-        (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils == 0)) &&
+        (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils >= 0)) &&
+        (!('acceptedAt' in data) || (data.acceptedAt is string && data.acceptedAt.size() <= 64)) &&
         (!('platformCommissionFils' in data) || (data.platformCommissionFils is int && data.platformCommissionFils >= 0)) &&
         (!('merchantEarningsFils' in data) || (data.merchantEarningsFils is int && data.merchantEarningsFils >= 0)) &&
         (!('commissionPercentAtOrder' in data) || (data.commissionPercentAtOrder is number && data.commissionPercentAtOrder >= 0 && data.commissionPercentAtOrder <= 100)) &&
@@ -176,7 +177,7 @@ service cloud.firestore {
           'descriptionEn', 'descriptionAr', 'category', 'offerType', 'imageUrl', 'originalPriceFils',
           'discountedPriceFils', 'initialStock', 'stockRemaining', 'pickupStart', 'pickupEnd',
           'pickupDate', 'expiryTime', 'allergens', 'ingredients', 'isHalal', 'co2SavedKg',
-          'status', 'createdAt', 'updatedAt'
+          'deliveryAvailable', 'status', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.merchantId is string && data.merchantId.size() >= 1 && data.merchantId.size() <= 128 &&
@@ -187,6 +188,7 @@ service cloud.firestore {
         data.discountedPriceFils <= data.originalPriceFils &&
         data.stockRemaining is int && data.stockRemaining >= 0 &&
         (!('offerType' in data) || data.offerType in ['surplus', 'discounted']) &&
+        (!('deliveryAvailable' in data) || data.deliveryAvailable is bool) &&
         (!('expiryTime' in data) || (data.expiryTime is string && data.expiryTime.size() <= 64)) &&
         (!('allergens' in data) || (data.allergens is string && data.allergens.size() <= 500)) &&
         (!('ingredients' in data) || (data.ingredients is string && data.ingredients.size() <= 1000)) &&
@@ -200,7 +202,8 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'nameAr', 'isVerified', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'name', 'nameAr', 'category', 'neighborhood', 'neighborhoodAr',
-          'isOpen', 'offersDelivery', 'isVerified', 'isSpotlight',
+          'isOpen', 'offersDelivery', 'deliveryFeeFils', 'minDeliveryOrderFils', 'acceptsCardAtRestaurant',
+          'isVerified', 'isSpotlight',
           'activeListingsCount', 'rating', 'lat', 'lng', 'address', 'addressAr', 'avatar', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
@@ -211,6 +214,9 @@ service cloud.firestore {
         (!('neighborhoodAr' in data) || (data.neighborhoodAr is string && data.neighborhoodAr.size() <= 120)) &&
         (!('isOpen' in data) || data.isOpen is bool) &&
         (!('offersDelivery' in data) || data.offersDelivery is bool) &&
+        (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils >= 0 && data.deliveryFeeFils <= 50000)) &&
+        (!('minDeliveryOrderFils' in data) || (data.minDeliveryOrderFils is int && data.minDeliveryOrderFils >= 0 && data.minDeliveryOrderFils <= 100000)) &&
+        (!('acceptsCardAtRestaurant' in data) || data.acceptsCardAtRestaurant is bool) &&
         (!('isSpotlight' in data) || data.isSpotlight is bool) &&
         (!('activeListingsCount' in data) || (data.activeListingsCount is int && data.activeListingsCount >= 0)) &&
         (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5)) &&
@@ -288,12 +294,16 @@ service cloud.firestore {
     function isValidPlatformSetting(data) {
       return data.keys().hasAll(['businessName', 'supportPhoneE164', 'defaultCommissionPercent', 'updatedAt']) &&
         data.keys().hasOnly([
-          'businessName', 'businessNameEn', 'businessNameAr', 'trn', 'supportPhoneE164',
+          'businessName', 'businessNameEn', 'businessNameAr', 'trn', 'vatEnabled', 'supportPhoneE164',
           'supportWhatsappDigits', 'supportEmail', 'vatRatePercent', 'defaultCommissionPercent',
+          'welcomeBonusPoints', 'pointsPerAed',
           'sequentialInvoiceCounter', 'subscriptionPlans', 'updatedBy', 'updatedAt'
         ]) &&
         data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
         (!('trn' in data) || (data.trn is string && data.trn.size() <= 32)) &&
+        (!('vatEnabled' in data) || data.vatEnabled is bool) &&
+        (!('welcomeBonusPoints' in data) || (data.welcomeBonusPoints is int && data.welcomeBonusPoints >= 0 && data.welcomeBonusPoints <= 5000)) &&
+        (!('pointsPerAed' in data) || (data.pointsPerAed is number && data.pointsPerAed >= 0 && data.pointsPerAed <= 100)) &&
         data.supportPhoneE164 is string && data.supportPhoneE164.size() >= 8 && data.supportPhoneE164.size() <= 32 &&
         data.defaultCommissionPercent is number && data.defaultCommissionPercent >= 0 && data.defaultCommissionPercent <= 100 &&
         (!('subscriptionPlans' in data) || data.subscriptionPlans is map) &&
@@ -328,7 +338,7 @@ service cloud.firestore {
         (!('merchantName' in data) || (data.merchantName is string && data.merchantName.size() <= 160)) &&
         data.subtotalFils is int && data.subtotalFils >= 0 &&
         (!('serviceFeeFils' in data) || (data.serviceFeeFils is int && data.serviceFeeFils >= 0)) &&
-        (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils == 0)) &&
+        (!('deliveryFeeFils' in data) || (data.deliveryFeeFils is int && data.deliveryFeeFils >= 0)) &&
         data.pointsDiscountFils is int && data.pointsDiscountFils >= 0 &&
         (!('vatFils' in data) || (data.vatFils is int && data.vatFils >= 0)) &&
         (!('totalCustomerPaidFils' in data) || (data.totalCustomerPaidFils is int && data.totalCustomerPaidFils >= 0)) &&
@@ -338,7 +348,7 @@ service cloud.firestore {
         (!('merchantOwesPlatformFils' in data) || (data.merchantOwesPlatformFils is int && data.merchantOwesPlatformFils >= 0)) &&
         (!('platformOwesMerchantFils' in data) || (data.platformOwesMerchantFils is int && data.platformOwesMerchantFils >= 0)) &&
         (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 64)) &&
-        data.orderStatus in ['placed', 'accepted', 'preparing', 'ready', 'picked_up', 'delivered', 'completed', 'cancelled'] &&
+        data.orderStatus in ['placed', 'accepted', 'preparing', 'ready', 'out_for_delivery', 'picked_up', 'delivered', 'completed', 'cancelled'] &&
         (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64)) &&
         data.createdAt is string && data.createdAt.size() <= 64 &&
         data.updatedAt is string && data.updatedAt.size() <= 64;
@@ -405,7 +415,7 @@ service cloud.firestore {
         isAdmin() ||
         (isOwner(userId) &&
          incoming().customerId == request.auth.uid &&
-         incoming().availablePoints <= 125 &&
+         incoming().availablePoints <= 600 &&
          (!('claimedSocialPages' in incoming()) || incoming().claimedSocialPages.size() == 0))
       );
       allow update: if isValidId(userId) && isValidWallet(incoming()) && (
@@ -425,7 +435,10 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.customerId == request.auth.uid || isAdmin());
       allow create: if isValidId(txnId) && isValidLoyaltyTransaction(incoming()) && (
         isAdmin() ||
-        (isSignedIn() && incoming().customerId == request.auth.uid && incoming().points <= 90)
+        (isSignedIn() && incoming().customerId == request.auth.uid && (
+          incoming().points <= 90 ||
+          (incoming().type == 'WELCOME_BONUS' && incoming().points <= 500)
+        ))
       );
       allow update, delete: if isValidId(txnId) && isAdmin();
     }
@@ -508,7 +521,7 @@ service cloud.firestore {
          incoming().subtotalFils == existing().subtotalFils &&
          incoming().pointsDiscountFils == existing().pointsDiscountFils &&
          incoming().createdAt == existing().createdAt &&
-         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'workflowStatus', 'merchantNotes', 'completedAt', 'verifiedBy', 'updatedAt']))
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'workflowStatus', 'merchantNotes', 'acceptedAt', 'completedAt', 'verifiedBy', 'updatedAt']))
       );
       allow delete: if isValidId(orderId) && isAdmin();
     }
@@ -540,10 +553,13 @@ service cloud.firestore {
         (isAdmin() && isValidMerchant(incoming())) ||
         ((isMerchantFor(merchantId) || isMerchantDocOwner(merchantId)) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'isOpen', 'offersDelivery', 'updatedAt'
+            'isOpen', 'offersDelivery', 'deliveryFeeFils', 'minDeliveryOrderFils', 'acceptsCardAtRestaurant', 'updatedAt'
           ]) &&
           (!('isOpen' in incoming()) || incoming().isOpen is bool) &&
           (!('offersDelivery' in incoming()) || incoming().offersDelivery is bool) &&
+          (!('deliveryFeeFils' in incoming()) || (incoming().deliveryFeeFils is int && incoming().deliveryFeeFils >= 0 && incoming().deliveryFeeFils <= 50000)) &&
+          (!('minDeliveryOrderFils' in incoming()) || (incoming().minDeliveryOrderFils is int && incoming().minDeliveryOrderFils >= 0 && incoming().minDeliveryOrderFils <= 100000)) &&
+          (!('acceptsCardAtRestaurant' in incoming()) || incoming().acceptsCardAtRestaurant is bool) &&
           incoming().updatedAt is string && incoming().updatedAt.size() <= 64)
       );
       allow delete: if isValidId(merchantId) && isAdmin();
@@ -717,6 +733,27 @@ service cloud.firestore {
     }
 
     match /idempotency_keys/{docId} {
+      allow read, write: if false;
+    }
+
+    // Daily Aggregated Customer Insights Analytics (Zero PII): Admin read-only; strictly server-written
+    match /analytics_daily/{dateId} {
+      allow read: if isAdmin();
+      allow write: if false;
+      match /{document=**} {
+        allow read: if isAdmin();
+        allow write: if false;
+      }
+    }
+
+    // Admin Action Audit Logs (e.g. loyalty point adjustments): Admin read-only; strictly server-written
+    match /admin_audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Server-Only Restaurant Login Lockout State
+    match /merchant_login_attempts/{docId} {
       allow read, write: if false;
     }
   }

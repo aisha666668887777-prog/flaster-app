@@ -79,7 +79,11 @@ export interface SurplusItem {
     phone?: string;
     isOpen?: boolean;
     offersDelivery?: boolean;
+    deliveryFeeFils?: number;
+    minDeliveryOrderFils?: number;
+    acceptsCardAtRestaurant?: boolean;
   };
+  deliveryAvailable?: boolean;
   category: Category;
   offerType?: OfferSection;
   imageUrl: string;
@@ -154,7 +158,6 @@ export interface Order {
   serviceFeeFils?: number;
   deliveryFeeFils?: number;
   pointsDiscountFils?: number;
-  vatFils?: number;
   totalFils?: number;
   // Historical commission snapshot frozen at order creation time (never changes retroactively)
   commissionPercentAtOrder?: number;
@@ -168,13 +171,12 @@ export interface Order {
   pointsDiscountAed?: number;
   pointsRedeemed?: number;
   receiptNumber?: string;
-  vatAed?: number;
-  trn?: string;
   refundStatus?: 'none' | 'requested' | 'refunded' | 'rejected' | 'cancelled';
   refundReason?: string;
   refundedAt?: string;
   co2SavedKg: number;
   createdAt: string;
+  acceptedAt?: string;
   pickupStart: string;
   pickupEnd: string;
   pickupDate: 'today' | 'tomorrow';
@@ -213,6 +215,7 @@ export interface MerchantListing {
   allergens?: string[];
   ingredients?: string;
   ingredientsAr?: string;
+  deliveryAvailable?: boolean;
   status: 'active' | 'sold_out' | 'paused' | 'expired';
   revenueAed: number;
   revenueFils?: number;
@@ -238,6 +241,9 @@ export interface MerchantPartner {
   subscriptionPaymentProvider?: 'ziina' | 'stripe' | 'sandbox' | 'admin';
   isOpen?: boolean; // Restaurant open/closed toggle controlled by merchant
   offersDelivery?: boolean; // Optional per-store direct delivery toggle controlled by merchant
+  deliveryFeeFils?: number; // Restaurant-own delivery fee in fils (0 = free delivery)
+  minDeliveryOrderFils?: number; // Optional minimum food subtotal in fils for restaurant delivery
+  acceptsCardAtRestaurant?: boolean; // Whether restaurant accepts card POS on pickup/delivery
   isVerified: boolean;
   isSpotlight?: boolean; // Public homepage showcase flag (derived from active Max tier; exposes zero billing details)
   totalSalesAed: number;
@@ -316,7 +322,6 @@ export interface TransactionLedgerEntry {
   serviceFeeFils: number;
   deliveryFeeFils: number;
   pointsDiscountFils: number;
-  vatFils: number;
   totalCustomerPaidFils: number;
   commissionRatePercent: number;
   platformCommissionFils: number;
@@ -345,7 +350,6 @@ export interface MonthlyInvoiceRecord {
   grossCommissionFils: number;
   pointsDiscountFils: number;
   netAmountDueFils: number; // Positive = restaurant owes Flaster; Negative = Flaster owes restaurant
-  vatNote?: string;
   invoicedAt?: string;
   paidAt?: string;
   note?: string;
@@ -428,6 +432,7 @@ export interface FirestoreSurplusItem {
   ingredients?: string | null;
   tags?: string[] | null;
   isHalal: boolean;
+  deliveryAvailable?: boolean;
   createdAt: string;
   updatedAt: string;
 }

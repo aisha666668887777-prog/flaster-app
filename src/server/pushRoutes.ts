@@ -2,6 +2,7 @@ import express from 'express';
 import { requireAdminAuth, requireMerchantOrAdminAuth } from './adminAuth.ts';
 import {
   getMerchantPushSummary,
+  getMerchantsNotificationHealth,
   getOrderNotificationLogs,
   getWebPushConfigStatus,
   removeMerchantPushSubscription,
@@ -9,6 +10,7 @@ import {
   sendRestaurantNewOrderNotification,
 } from './pushNotificationService.ts';
 import {
+  getAllMerchantPartners,
   getMerchantContactForAlert,
   updateMerchantNotificationEmail,
 } from './financeService.ts';
@@ -64,6 +66,7 @@ router.get('/status/:merchantId', requireMerchantOrAdminAuth, async (req, res) =
       missingVars: config.missingVars,
       enabled: summary.enabled,
       subscriptionCount: summary.subscriptionCount,
+      endpoints: summary.endpoints,
       devices: summary.devices,
       notificationEmail: contact?.notificationEmail || '',
       emailFallbackConfigured: config.emailFallbackConfigured,
@@ -254,6 +257,7 @@ router.post('/test', requireMerchantOrAdminAuth, async (req, res) => {
     const delivered = result.pushSentCount > 0 || result.emailFallbackSent;
     return res.status(delivered ? 200 : 400).json({
       success: delivered,
+      sentCount: result.pushSentCount,
       ...result,
     });
   } catch (err: unknown) {
@@ -274,6 +278,27 @@ router.get('/logs', requireAdminAuth, (_req, res) => {
     config: getWebPushConfigStatus(),
     logs: getOrderNotificationLogs(),
   });
+});
+
+/**
+ * 8. GET /api/push/merchant-health (Admin only)
+ * Shows per-restaurant notification status so Admin can see which restaurants have notifications OFF.
+ */
+router.get('/merchant-health', requireAdminAuth, async (_req, res) => {
+  try {
+    const merchants = getAllMerchantPartners();
+    const health = await getMerchantsNotificationHealth(merchants);
+    return res.status(200).json({
+      success: true,
+      health,
+      offCount: health.filter((h) => h.notificationsOff).length,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      success: false,
+      error: err instanceof Error ? err.message : 'Failed to load merchant notification health',
+    });
+  }
 });
 
 export default router;

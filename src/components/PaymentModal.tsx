@@ -4,13 +4,14 @@ import {
   ShieldCheck,
   Store,
   Receipt,
-  Lock,
   Sparkles,
   Phone,
   User,
   ArrowRight,
   Coins,
   AlertCircle,
+  Truck,
+  MapPin,
 } from 'lucide-react';
 import {
   SurplusItem,
@@ -26,8 +27,15 @@ import {
   getCustomerItemPriceFils,
   aedToFils,
   filsToAed,
-  calculateIncludedVatFils,
+  PlatformSettings,
 } from '../config/platformConfig';
+
+export interface MerchantDeliveryCheckoutConfig {
+  offersDelivery: boolean;
+  deliveryFeeFils: number;
+  minDeliveryOrderFils: number;
+  acceptsCardAtRestaurant: boolean;
+}
 
 interface PaymentModalProps {
   isOpen: boolean;
@@ -38,6 +46,8 @@ interface PaymentModalProps {
   savedAddresses?: UserAddress[];
   customerProfile?: CustomerProfile | null;
   storeOffersDelivery?: boolean;
+  merchantDeliveryConfig?: MerchantDeliveryCheckoutConfig;
+  platformSettings?: PlatformSettings;
   onPaymentSuccess: (details: {
     fulfillmentType: FulfillmentType;
     customerName: string;
@@ -58,7 +68,11 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   itemsToBuy,
   lang,
   customerPointsBalance = 0,
+  savedAddresses = [],
   customerProfile,
+  storeOffersDelivery = false,
+  merchantDeliveryConfig,
+  platformSettings,
   onPaymentSuccess,
 }) => {
   const t = translations[lang];
@@ -68,18 +82,65 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     customerProfile?.name || (isArabic ? 'عميل فلاستر' : 'Flaster Customer')
   );
   const [customerPhone, setCustomerPhone] = useState(customerProfile?.phone || '+971 50 000 0000');
+  const [fulfillmentType, setFulfillmentType] = useState<FulfillmentType>('pickup');
+  const [deliveryAddress, setDeliveryAddress] = useState('');
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [applyPoints, setApplyPoints] = useState<boolean>(false);
   const [pointsToRedeem, setPointsToRedeem] = useState<number>(0);
 
+  const firstMerchant = itemsToBuy[0]?.item?.merchant;
+  const effectiveOffersDelivery = Boolean(
+    merchantDeliveryConfig?.offersDelivery ??
+      firstMerchant?.offersDelivery ??
+      storeOffersDelivery
+  );
+  const effectiveDeliveryFeeFils = Math.max(
+    0,
+    Math.round(
+      merchantDeliveryConfig?.deliveryFeeFils ??
+        firstMerchant?.deliveryFeeFils ??
+        0
+    )
+  );
+  const effectiveMinDeliveryOrderFils = Math.max(
+    0,
+    Math.round(
+      merchantDeliveryConfig?.minDeliveryOrderFils ??
+        firstMerchant?.minDeliveryOrderFils ??
+        0
+    )
+  );
+  const acceptsCardAtRestaurant =
+    merchantDeliveryConfig?.acceptsCardAtRestaurant ??
+    firstMerchant?.acceptsCardAtRestaurant ??
+    true;
+
+  const allItemsSupportDelivery =
+    itemsToBuy.length > 0 && itemsToBuy.every(({ item }) => item.deliveryAvailable !== false);
+  const canChooseDelivery = effectiveOffersDelivery && allItemsSupportDelivery;
+
   useEffect(() => {
     if (!isOpen) return;
     setPaymentError(null);
+    setFulfillmentType('pickup');
     if (customerProfile?.name) setCustomerName(customerProfile.name);
     if (customerProfile?.phone) setCustomerPhone(customerProfile.phone);
-  }, [isOpen, customerProfile?.name, customerProfile?.phone]);
+    if (savedAddresses.length > 0 && !deliveryAddress) {
+      const def = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
+      const formatted = [def?.buildingOrVilla, def?.street, def?.city, def?.details]
+        .filter(Boolean)
+        .join(', ');
+      if (formatted) setDeliveryAddress(formatted);
+    }
+  }, [isOpen, customerProfile?.name, customerProfile?.phone, savedAddresses]);
+
+  useEffect(() => {
+    if (!canChooseDelivery && fulfillmentType === 'delivery') {
+      setFulfillmentType('pickup');
+    }
+  }, [canChooseDelivery, fulfillmentType]);
 
   // Financial Calculations in integer fils (1 AED = 100 fils)
   const subtotalFils = itemsToBuy.reduce(
@@ -108,10 +169,13 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       ? Math.round(pointsToRedeem)
       : 0;
   const pointsDiscountAed = filsToAed(pointsDiscountFils);
-  const grandTotalFils = Math.max(0, subtotalFils - pointsDiscountFils);
+  const deliveryFeeFils =
+    canChooseDelivery && fulfillmentType === 'delivery' ? effectiveDeliveryFeeFils : 0;
+  const deliveryFeeAed = filsToAed(deliveryFeeFils);
+  const meetsMinDeliveryOrder =
+    fulfillmentType !== 'delivery' || subtotalFils >= effectiveMinDeliveryOrderFils;
+  const grandTotalFils = Math.max(0, subtotalFils + deliveryFeeFils - pointsDiscountFils);
   const grandTotal = filsToAed(grandTotalFils);
-  const includedVatFils = calculateIncludedVatFils(grandTotalFils);
-  const includedVatAed = filsToAed(includedVatFils);
 
   const playSuccessChime = () => {
     try {
@@ -156,17 +220,51 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       return;
     }
 
+    if (fulfillmentType === 'delivery') {
+      if (!canChooseDelivery) {
+        setPaymentError(
+          isArabic
+            ? 'التوصيل غير متاح لجميع أصناف السلة حالياً. يرجى اختيار الاستلام من المطعم.'
+            : 'Delivery is not available for all items in your cart. Please select Pickup.'
+        );
+        return;
+      }
+      if (!meetsMinDeliveryOrder) {
+        setPaymentError(
+          isArabic
+            ? `الحد الأدنى لطلب التوصيل من هذا المطعم هو ${filsToAed(effectiveMinDeliveryOrderFils).toFixed(2)} د.إ`
+            : `Minimum order for restaurant delivery is ${filsToAed(effectiveMinDeliveryOrderFils).toFixed(2)} AED`
+        );
+        return;
+      }
+      if (deliveryAddress.trim().length < 5) {
+        setPaymentError(
+          isArabic
+            ? 'يرجى إدخال عنوان التوصيل بالكامل (المنطقة، الشارع، رقم الفيلا أو البناية).'
+            : 'Please enter your full delivery address (area, street, building/villa).'
+        );
+        return;
+      }
+    }
+
     setIsProcessing(true);
     try {
       const result = await onPaymentSuccess({
-        fulfillmentType: 'pickup',
+        fulfillmentType: canChooseDelivery ? fulfillmentType : 'pickup',
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
+        deliveryAddress:
+          canChooseDelivery && fulfillmentType === 'delivery'
+            ? deliveryAddress.trim()
+            : undefined,
         paymentMethod: 'pickup_cash',
         pointsRedeemed: applyPoints ? pointsToRedeem : 0,
         pointsDiscountAed: applyPoints ? pointsDiscountAed : 0,
         paymentStatus: 'pending_cash',
-        paymentGateway: 'Pay at Restaurant',
+        paymentGateway:
+          canChooseDelivery && fulfillmentType === 'delivery'
+            ? 'Pay on Delivery (Restaurant)'
+            : 'Pay at Restaurant',
       });
       if (result && result.success === false) {
         setPaymentError(
@@ -200,30 +298,36 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         className="relative w-full max-w-xl bg-[#FFFDF9] rounded-2xl shadow-2xl border border-[#EAE4DC] overflow-hidden max-h-[92vh] flex flex-col animate-in zoom-in-95"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header */}
-        <div className="p-5 border-b border-[#EAE4DC] bg-[#FAF7F2] flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#9E1B28] to-[#DC2626] text-white flex items-center justify-center font-bold shadow-xs">
+        {/* Sticky Modal Header with >=44x44px Close Button */}
+        <div className="sticky top-0 z-10 p-4 sm:p-5 border-b border-[#EAE4DC] bg-[#FAF7F2] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#9E1B28] to-[#DC2626] text-white flex items-center justify-center font-bold shadow-xs shrink-0">
               <Receipt className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="font-headline font-bold text-base text-[#1C1917]">
+            <div className="min-w-0">
+              <h3 className="font-headline font-bold text-base text-[#1C1917] truncate">
                 {isArabic ? 'تأكيد الطلب وإصدار الفاتورة' : 'Confirm Order & Issue Invoice'}
               </h3>
-              <p className="text-xs text-[#78716C]">
+              <p className="text-xs text-[#78716C] truncate">
                 {itemsToBuy.length}{' '}
-                {isArabic
-                  ? 'أصناف مختارة • الدفع المباشر عند المطعم'
-                  : 'selected items • pay directly at restaurant'}
+                {fulfillmentType === 'delivery'
+                  ? isArabic
+                    ? 'أصناف مختارة • التوصيل والدفع عند الاستلام'
+                    : 'selected items • pay on delivery'
+                  : isArabic
+                    ? 'أصناف مختارة • الدفع المباشر عند المطعم'
+                    : 'selected items • pay directly at restaurant'}
               </p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full border border-[#EAE4DC] flex items-center justify-center text-[#78716C] hover:text-[#1C1917] bg-[#FFFDF9] transition-colors cursor-pointer"
+            aria-label={t.close}
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full border border-[#EAE4DC] flex items-center justify-center text-[#78716C] hover:text-[#1C1917] bg-[#FFFDF9] transition-colors cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -261,34 +365,156 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             </div>
           </div>
 
-          {/* Direct Restaurant Pickup Card */}
-          <div className="space-y-2">
+          {/* Collection / Optional Restaurant-Own Delivery Selector */}
+          <div className="space-y-2.5">
             <label className="block font-bold text-[#0F172A] text-xs">
-              {isArabic
-                ? 'طريقة الاستلام (استلام مباشر من المطعم):'
-                : 'Collection Method (Direct Restaurant Pickup):'}
+              {canChooseDelivery
+                ? isArabic
+                  ? 'طريقة الاستلام:'
+                  : 'Fulfillment Method:'
+                : isArabic
+                  ? 'طريقة الاستلام (استلام مباشر من المطعم):'
+                  : 'Collection Method (Direct Restaurant Pickup):'}
             </label>
 
-            <div className="p-3.5 rounded-xl border border-[#059669] bg-emerald-50/70 text-emerald-950 ring-2 ring-emerald-500/15 flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-emerald-100 text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
-                <Store className="w-5 h-5" />
+            {canChooseDelivery ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setFulfillmentType('pickup')}
+                  className={`min-h-[64px] p-3 rounded-xl border text-start transition-all cursor-pointer flex items-start gap-2.5 ${
+                    fulfillmentType === 'pickup'
+                      ? 'border-[#059669] bg-emerald-50/80 ring-2 ring-emerald-500/15'
+                      : 'border-[#EAE4DC] bg-white hover:bg-[#FAF7F2]'
+                  }`}
+                >
+                  <div className="w-8 h-8 rounded-lg bg-emerald-100 text-[#059669] flex items-center justify-center shrink-0">
+                    <Store className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-xs text-[#0F172A]">
+                      {isArabic ? 'استلام من المطعم' : 'Pickup'}
+                    </p>
+                    <p className="text-[10px] text-[#059669] font-semibold">
+                      {isArabic ? 'مجاني' : 'Free'}
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setFulfillmentType('delivery')}
+                  className={`min-h-[64px] p-3 rounded-xl border text-start transition-all cursor-pointer flex items-start gap-2.5 ${
+                    fulfillmentType === 'delivery'
+                      ? 'border-[#9E1B28] bg-red-50/70 ring-2 ring-[#9E1B28]/15'
+                      : 'border-[#EAE4DC] bg-white hover:bg-[#FAF7F2]'
+                  }`}
+                >
+                  <div className="w-8 h-8 rounded-lg bg-red-100 text-[#9E1B28] flex items-center justify-center shrink-0">
+                    <Truck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-bold text-xs text-[#0F172A]">
+                      {isArabic ? 'توصيل المطعم' : 'Delivery'}
+                    </p>
+                    <p className="text-[10px] text-[#78716C] font-metric font-semibold">
+                      {effectiveDeliveryFeeFils > 0
+                        ? `${filsToAed(effectiveDeliveryFeeFils).toFixed(2)} ${t.currency}`
+                        : isArabic
+                          ? 'توصيل مجاني'
+                          : 'Free delivery'}
+                    </p>
+                  </div>
+                </button>
               </div>
-              <div className="flex-1 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-bold text-xs text-[#0F172A]">
-                    {isArabic ? 'استلام شخصي مباشر من المطعم' : 'Direct Pickup at Restaurant'}
+            ) : (
+              <div className="p-3.5 rounded-xl border border-[#059669] bg-emerald-50/70 text-emerald-950 ring-2 ring-emerald-500/15 flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-emerald-100 text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
+                  <Store className="w-5 h-5" />
+                </div>
+                <div className="flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-xs text-[#0F172A]">
+                      {isArabic ? 'استلام شخصي مباشر من المطعم' : 'Direct Pickup at Restaurant'}
+                    </p>
+                    <span className="font-metric font-bold text-[10px] text-[#059669] bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      {isArabic ? 'بدون رسوم إضافية' : 'Zero Extra Fees'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-900 leading-relaxed">
+                    {isArabic
+                      ? 'أكّد طلبك الآن لتصدر لك فاتورة الشراء برمز الاستلام (6 أرقام)، ثم توجّه للمطعم وأبرز الفاتورة وادفع المبلغ مباشرة عند الاستلام.'
+                      : 'Confirm your order to get your invoice & 6-digit pickup code immediately, then show the invoice at the restaurant and pay directly when you collect.'}
                   </p>
-                  <span className="font-metric font-bold text-[10px] text-[#059669] bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full">
-                    {isArabic ? 'بدون رسوم إضافية' : 'Zero Extra Fees'}
+                </div>
+              </div>
+            )}
+
+            {/* Delivery Address Input + Notice (ONLY when restaurant offers delivery AND customer picks Delivery) */}
+            {canChooseDelivery && fulfillmentType === 'delivery' && (
+              <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-300 space-y-2.5 animate-in fade-in">
+                <div className="flex items-start gap-2 text-[11px] text-amber-950 font-bold">
+                  <Truck className="w-4 h-4 text-[#9E1B28] shrink-0 mt-0.5" />
+                  <span>
+                    {isArabic
+                      ? 'التوصيل يتم بواسطة المطعم مباشرة.'
+                      : 'Delivery is provided by the restaurant.'}
                   </span>
                 </div>
-                <p className="text-[11px] text-emerald-900 leading-relaxed">
-                  {isArabic
-                    ? 'أكّد طلبك الآن لتصدر لك فاتورة الشراء برمز الاستلام (6 أرقام)، ثم توجّه للمطعم وأبرز الفاتورة وادفع المبلغ مباشرة عند الاستلام.'
-                    : 'Confirm your order to get your invoice & 6-digit pickup code immediately, then show the invoice at the restaurant and pay directly when you collect.'}
-                </p>
+
+                {effectiveMinDeliveryOrderFils > 0 && !meetsMinDeliveryOrder && (
+                  <p className="text-[11px] text-red-700 font-bold bg-red-50 border border-red-200 rounded-lg p-2">
+                    {isArabic
+                      ? `الحد الأدنى للتوصيل هو ${filsToAed(effectiveMinDeliveryOrderFils).toFixed(2)} د.إ (قيمة السلة الحالية ${subtotal.toFixed(2)} د.إ).`
+                      : `Minimum order for delivery is ${filsToAed(effectiveMinDeliveryOrderFils).toFixed(2)} AED (current items ${subtotal.toFixed(2)} AED).`}
+                  </p>
+                )}
+
+                {savedAddresses.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {savedAddresses.map((addr) => {
+                      const formatted = [addr.buildingOrVilla, addr.street, addr.city, addr.details]
+                        .filter(Boolean)
+                        .join(', ');
+                      return (
+                        <button
+                          key={addr.id}
+                          type="button"
+                          onClick={() => setDeliveryAddress(formatted)}
+                          className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            deliveryAddress === formatted
+                              ? 'bg-[#9E1B28] text-white border-[#9E1B28]'
+                              : 'bg-white text-stone-700 border-amber-200 hover:bg-amber-100/60'
+                          }`}
+                        >
+                          {addr.label}: {addr.city || formatted.slice(0, 22)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#0F172A] mb-1">
+                    {isArabic ? 'عنوان التوصيل بالتفصيل *' : 'Delivery Address *'}
+                  </label>
+                  <div className="relative">
+                    <textarea
+                      rows={2}
+                      value={deliveryAddress}
+                      onChange={(e) => setDeliveryAddress(e.target.value)}
+                      placeholder={
+                        isArabic
+                          ? 'المنطقة، الشارع، رقم الفيلا أو البناية ورقم الشقة...'
+                          : 'Area, street, villa or building number & flat...'
+                      }
+                      className="w-full ps-8 pe-3 py-2 bg-white border border-amber-300 rounded-lg text-xs text-[#0F172A] focus:outline-none focus:border-[#9E1B28]"
+                    />
+                    <MapPin className="w-3.5 h-3.5 text-[#9E1B28] absolute start-2.5 top-2.5" />
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Flaster Loyalty Points Redemption (100% Platform Funded) */}
@@ -421,7 +647,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             </div>
           </div>
 
-          {/* Payment Method: Strictly Pay at Restaurant */}
+          {/* Payment Method: Strictly Pay at Restaurant / On Delivery */}
           <div className="space-y-2">
             <label className="block font-bold text-[#0F172A] text-xs">
               {isArabic ? 'طريقة الدفع:' : 'Payment Method:'}
@@ -434,14 +660,30 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 </div>
                 <div className="space-y-0.5">
                   <p className="font-bold text-xs">
-                    {isArabic
-                      ? 'الدفع المباشر عند المطعم (كاش أو جهاز البطاقة في المطعم)'
-                      : 'Pay Directly at Restaurant (Cash or Restaurant Card POS)'}
+                    {fulfillmentType === 'delivery'
+                      ? isArabic
+                        ? acceptsCardAtRestaurant
+                          ? 'الدفع عند التوصيل (كاش أو جهاز البطاقة مع السائق)'
+                          : 'الدفع نقداً عند التوصيل (كاش)'
+                        : acceptsCardAtRestaurant
+                          ? 'Pay on Delivery (Cash or Restaurant Card Machine)'
+                          : 'Cash on Delivery'
+                      : isArabic
+                        ? acceptsCardAtRestaurant
+                          ? 'الدفع المباشر عند المطعم (كاش أو جهاز البطاقة في المطعم)'
+                          : 'الدفع نقداً عند المطعم (كاش)'
+                        : acceptsCardAtRestaurant
+                          ? 'Pay Directly at Restaurant (Cash or Restaurant Card POS)'
+                          : 'Pay Cash at Restaurant'}
                   </p>
                   <p className="text-[11px] text-[#475569] leading-snug">
-                    {isArabic
-                      ? 'لا يوجد دفع داخل التطبيق — ستصدر لك فاتورة الشراء الآن، وأبرزها للمطعم وادفع عند الاستلام.'
-                      : 'No in-app payment — your order invoice is issued now; show it at the restaurant and pay when collecting.'}
+                    {fulfillmentType === 'delivery'
+                      ? isArabic
+                        ? 'لا يوجد دفع داخل التطبيق — ادفع مباشرة لمندوب المطعم عند استلام الطلب.'
+                        : 'No in-app payment — pay directly to the restaurant driver when your order arrives.'
+                      : isArabic
+                        ? 'لا يوجد دفع داخل التطبيق — ستصدر لك فاتورة الشراء الآن، وأبرزها للمطعم وادفع عند الاستلام.'
+                        : 'No in-app payment — your order invoice is issued now; show it at the restaurant and pay when collecting.'}
                   </p>
                 </div>
               </div>
@@ -470,8 +712,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </div>
         </div>
 
-        {/* Modal Sticky Footer with Breakdown & Confirm Action */}
-        <div className="p-5 border-t border-[#EAE4DC] bg-[#FAF7F2] space-y-3">
+        {/* Modal Sticky Footer with Breakdown & Confirm Action + Safe Area Padding */}
+        <div className="p-4 sm:p-5 pwa-safe-bottom border-t border-[#EAE4DC] bg-[#FAF7F2] space-y-3">
           <div className="space-y-1 font-metric text-xs">
             <div className="flex items-center justify-between text-[#78716C]">
               <span>{isArabic ? 'قيمة الأصناف' : 'Items Subtotal'}</span>
@@ -479,6 +721,18 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 {subtotal.toFixed(2)} {t.currency}
               </span>
             </div>
+            {canChooseDelivery && fulfillmentType === 'delivery' && (
+              <div className="flex items-center justify-between text-[#78716C]">
+                <span>{isArabic ? 'رسوم توصيل المطعم' : 'Restaurant Delivery Fee'}</span>
+                <span className="tabular-nums">
+                  {deliveryFeeFils > 0
+                    ? `${deliveryFeeAed.toFixed(2)} ${t.currency}`
+                    : isArabic
+                      ? 'مجاني'
+                      : 'Free'}
+                </span>
+              </div>
+            )}
             {applyPoints && pointsDiscountAed > 0 && (
               <div className="flex items-center justify-between text-emerald-600 font-bold">
                 <span className="flex items-center gap-1">
@@ -494,17 +748,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 </span>
               </div>
             )}
-            <div className="flex items-center justify-between text-[11px] text-stone-500">
-              <span>
-                {isArabic ? 'ضريبة القيمة المضافة المتضمنة (5% VAT)' : 'Included 5% VAT'}
-              </span>
-              <span>
-                {includedVatAed.toFixed(2)} {t.currency}
-              </span>
-            </div>
             <div className="flex items-center justify-between text-base font-extrabold text-[#1C1917] pt-1.5 border-t border-[#EAE4DC]">
               <span>
-                {isArabic ? 'الإجمالي المطلوب عند المطعم' : 'Total Payable at Restaurant'}
+                {fulfillmentType === 'delivery'
+                  ? isArabic
+                    ? 'الإجمالي المطلوب عند التوصيل'
+                    : 'Total Payable on Delivery'
+                  : isArabic
+                    ? 'الإجمالي المطلوب عند المطعم'
+                    : 'Total Payable at Restaurant'}
               </span>
               <span className="text-xl text-[#9E1B28] font-headline">
                 {grandTotal.toFixed(2)} {t.currency}
@@ -523,7 +775,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             type="button"
             onClick={handleConfirmOrder}
             disabled={isProcessing}
-            className="w-full h-12 rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] text-white font-headline font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#9E1B28]/25 active:scale-98 transition-all disabled:opacity-50 cursor-pointer"
+            className="w-full min-h-[48px] h-12 rounded-xl bg-[#9E1B28] hover:bg-[#7F141F] text-white font-headline font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#9E1B28]/25 active:scale-98 transition-all disabled:opacity-50 cursor-pointer"
           >
             {isProcessing ? (
               <div className="flex items-center gap-2">
@@ -544,15 +796,6 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
               </>
             )}
           </button>
-
-          <div className="flex items-center justify-center gap-1.5 text-[10px] text-[#78716C]">
-            <Lock className="w-3 h-3 text-[#059669]" />
-            <span>
-              {isArabic
-                ? 'طلب موثّق • الدفع مباشرة عند المطعم دون أي دفع داخل التطبيق'
-                : 'Verified order • Pay directly at the restaurant with no in-app payment'}
-            </span>
-          </div>
         </div>
       </div>
     </div>

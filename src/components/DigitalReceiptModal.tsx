@@ -15,8 +15,6 @@ import { translations } from '../translations';
 import {
   CUSTOMER_SERVICE_FEE_FILS,
   aedToFils,
-  calculateIncludedVatFils,
-  calculateNetExclVatFils,
   formatFilsToAedString,
   PlatformSettings,
 } from '../config/platformConfig';
@@ -26,7 +24,6 @@ interface DigitalReceiptModalProps {
   onClose: () => void;
   order: Order | null;
   lang: Language;
-  trn?: string;
   businessName?: string;
   platformSettings?: PlatformSettings;
   onRequestRefund?: (orderId: string, reason: string) => Promise<{ success: boolean; message?: string } | void>;
@@ -37,9 +34,7 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
   onClose,
   order,
   lang,
-  trn = '',
   businessName = 'Flaster',
-  platformSettings,
   onRequestRefund,
 }) => {
   const isArabic = lang === 'ar';
@@ -55,17 +50,8 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
 
   if (!isOpen || !order) return null;
 
-  const effectiveTrn = (trn || platformSettings?.trn || order.trn || '').trim();
-  const hasTrn = effectiveTrn.length > 0;
-
-  // Document title depends on whether TRN is set
-  const documentTitle = hasTrn
-    ? isArabic
-      ? 'فاتورة ضريبية (Tax Invoice)'
-      : 'Tax Invoice'
-    : isArabic
-      ? 'إيصال إلكتروني (Receipt)'
-      : 'Receipt';
+  const isDeliveryOrder = order.fulfillmentType === 'delivery';
+  const documentTitle = isArabic ? 'إيصال إلكتروني (Receipt)' : 'Receipt';
 
   const invoiceNumber =
     order.invoiceNumber ||
@@ -83,15 +69,12 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
   const customerSubtotalFils = rawSubtotalFils + serviceFeeFils;
   const unitPriceFils =
     order.quantity > 0 ? Math.round(customerSubtotalFils / order.quantity) : customerSubtotalFils;
+  const deliveryFeeFils = isDeliveryOrder ? Math.max(0, order.deliveryFeeFils ?? 0) : 0;
   const pointsDiscountFils =
     order.pointsDiscountFils ?? aedToFils(order.pointsDiscountAed ?? 0);
   const totalFils =
     order.totalFils ??
-    Math.max(0, customerSubtotalFils - pointsDiscountFils);
-
-  // Prices include 5% VAT -> VAT = totalFils * 5 / 105
-  const vatFils = order.vatFils ?? calculateIncludedVatFils(totalFils);
-  const netExclVatFils = calculateNetExclVatFils(totalFils);
+    Math.max(0, customerSubtotalFils + deliveryFeeFils - pointsDiscountFils);
 
   const isCancelled = order.refundStatus === 'refunded' || order.status === 'cancelled';
   const currentWorkflow = (order.workflowStatus || 'placed').toLowerCase();
@@ -158,43 +141,46 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
         className="relative w-full max-w-md bg-white rounded-2xl shadow-elevation-4 border border-[#EAE4DC] overflow-hidden flex flex-col max-h-[90vh] animate-in zoom-in-95 duration-200 print:m-0 print:p-0 print:border-none print:shadow-none"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Receipt Top Header */}
-        <div className="bg-[#FAF8F5] p-5 border-b border-[#EAE4DC] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center shadow-sm">
+        {/* Sticky Receipt Top Header with >=44x44px buttons */}
+        <div className="sticky top-0 z-10 bg-[#FAF8F5] p-4 sm:p-5 border-b border-[#EAE4DC] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center shadow-sm shrink-0">
               <ReceiptText className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-headline font-bold text-sm text-[#0F172A]">
+            <div className="min-w-0">
+              <h3 className="font-headline font-bold text-sm text-[#0F172A] truncate">
                 {documentTitle}
               </h3>
-              <p className="text-[10px] text-[#64748B] font-metric">
+              <p className="text-[10px] text-[#64748B] font-metric truncate">
                 {invoiceNumber}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 print:hidden">
+          <div className="flex items-center gap-1.5 print:hidden shrink-0">
             <button
+              type="button"
               onClick={handlePrint}
-              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-white hover:text-[#0F172A]"
+              className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl border border-slate-200 text-slate-600 hover:bg-white hover:text-[#0F172A] flex items-center justify-center cursor-pointer"
               title={isArabic ? 'طباعة' : 'Print'}
             >
               <Printer className="w-4 h-4" />
             </button>
             <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg border border-slate-200 text-slate-500 hover:text-slate-800"
+              aria-label={isArabic ? 'إغلاق' : 'Close'}
+              className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl border border-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center cursor-pointer"
               title={isArabic ? 'إغلاق' : 'Close'}
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
 
         {/* Receipt Content Scrollable Area */}
-        <div className="p-6 overflow-y-auto space-y-5 text-xs">
-          {/* Brand, Sequential Invoice Number, Date & Conditional TRN */}
+        <div className="p-5 sm:p-6 pwa-safe-bottom overflow-y-auto space-y-5 text-xs">
+          {/* Brand, Sequential Receipt Number & Date */}
           <div className="text-center space-y-1 pb-4 border-b border-dashed border-slate-200">
             <span className="font-headline font-black text-xl text-[#0F172A] tracking-tight block">
               {businessName} • فلاستر
@@ -205,11 +191,6 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             <span className="text-[11px] font-bold text-[#0F172A] block font-metric">
               {documentTitle} #{invoiceNumber}
             </span>
-            {hasTrn && (
-              <span className="text-[10px] text-slate-600 font-bold block font-metric">
-                TRN: {effectiveTrn}
-              </span>
-            )}
             <span className="text-[11px] text-slate-500 block">
               {new Date(order.createdAt).toLocaleString(isArabic ? 'ar-AE' : 'en-US', {
                 dateStyle: 'medium',
@@ -318,6 +299,19 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
               </span>
             </div>
 
+            {isDeliveryOrder && (
+              <div className="flex justify-between text-slate-600">
+                <span>{isArabic ? 'رسوم توصيل المطعم:' : 'Restaurant Delivery Fee:'}</span>
+                <span className="tabular-nums">
+                  {deliveryFeeFils > 0
+                    ? `${formatFilsToAedString(deliveryFeeFils)} ${t.currency}`
+                    : isArabic
+                      ? 'مجاني'
+                      : 'Free'}
+                </span>
+              </div>
+            )}
+
             {pointsDiscountFils > 0 && (
               <div className="flex justify-between text-[#059669] font-bold">
                 <span className="flex items-center gap-1">
@@ -332,29 +326,15 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
               </div>
             )}
 
-            <div className="flex justify-between text-[11px] text-slate-500 pt-1 border-t border-slate-100">
-              <span>{isArabic ? 'الصافي قبل الضريبة:' : 'Net Excl. VAT:'}</span>
-              <span>
-                {formatFilsToAedString(netExclVatFils)} {t.currency}
-              </span>
-            </div>
-
-            <div className="flex justify-between text-[11px] text-slate-600">
-              <span>
-                {isArabic
-                  ? 'ضريبة القيمة المضافة المشمولة (5% = الإجمالي × 5/105):'
-                  : 'Included 5% VAT (Total × 5/105):'}
-              </span>
-              <span>
-                {formatFilsToAedString(vatFils)} {t.currency}
-              </span>
-            </div>
-
             <div className="flex justify-between text-sm font-extrabold text-[#0F172A] pt-2 border-t border-slate-200">
               <span>
-                {isArabic
-                  ? 'الإجمالي المطلوب عند المطعم (شامل 5% ض.ق.م):'
-                  : 'Total Payable at Restaurant (Incl. 5% VAT):'}
+                {isDeliveryOrder
+                  ? isArabic
+                    ? 'الإجمالي المطلوب عند التوصيل:'
+                    : 'Total Payable on Delivery:'
+                  : isArabic
+                    ? 'الإجمالي المطلوب عند المطعم:'
+                    : 'Total Payable at Restaurant:'}
               </span>
               <span className="text-[#DC2626] font-black">
                 {formatFilsToAedString(totalFils)} {t.currency}
@@ -364,18 +344,42 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             <div className="flex justify-between text-[11px] text-slate-500 pt-1">
               <span>{isArabic ? 'طريقة الاستلام:' : 'Collection:'}</span>
               <span className="font-bold text-[#0F172A]">
-                {isArabic
-                  ? '🏪 استلام مباشر من المطعم'
-                  : '🏪 Direct Pickup at Restaurant'}
+                {isDeliveryOrder
+                  ? isArabic
+                    ? '🚗 توصيل بواسطة المطعم'
+                    : '🚗 Restaurant Delivery'
+                  : isArabic
+                    ? '🏪 استلام مباشر من المطعم'
+                    : '🏪 Direct Pickup at Restaurant'}
               </span>
             </div>
+
+            {isDeliveryOrder && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1">
+                <p className="font-bold">
+                  {isArabic
+                    ? 'التوصيل يتم بواسطة المطعم مباشرة.'
+                    : 'Delivery is provided by the restaurant.'}
+                </p>
+                {order.deliveryAddress && (
+                  <p className="text-amber-900">
+                    {isArabic ? 'عنوان التوصيل: ' : 'Delivery Address: '}
+                    {order.deliveryAddress}
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="flex justify-between text-[11px] text-slate-500 pt-1">
               <span>{isArabic ? 'طريقة الدفع:' : 'Payment Method:'}</span>
               <span className="font-bold text-[#0F172A]">
-                {isArabic
-                  ? '💵 / 💳 الدفع عند المطعم (كاش أو بطاقة)'
-                  : '💵 / 💳 Pay at Restaurant (Cash or Card)'}
+                {isDeliveryOrder
+                  ? isArabic
+                    ? '💵 الدفع عند التوصيل للمطعم'
+                    : '💵 Pay on Delivery (Restaurant)'
+                  : isArabic
+                    ? '💵 / 💳 الدفع عند المطعم (كاش أو بطاقة)'
+                    : '💵 / 💳 Pay at Restaurant (Cash or Card)'}
               </span>
             </div>
           </div>
@@ -504,13 +508,9 @@ export const DigitalReceiptModal: React.FC<DigitalReceiptModalProps> = ({
             <div className="flex items-center justify-center gap-1.5 text-emerald-700 font-semibold">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
-                {hasTrn
-                  ? isArabic
-                    ? 'فاتورة ضريبية إلكترونية معتمدة'
-                    : 'Verified Electronic Tax Invoice'
-                  : isArabic
-                    ? 'إيصال إلكتروني معتمد عبر منصة فلاستر'
-                    : 'Verified Electronic Receipt'}
+                {isArabic
+                  ? 'إيصال إلكتروني معتمد عبر منصة فلاستر'
+                  : 'Verified Electronic Receipt'}
               </span>
             </div>
             <p>Flaster UAE • support@flaster.ae</p>

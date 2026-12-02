@@ -37,7 +37,9 @@ import {
   saveOrderToFirestore,
   saveSurplusItemToFirestore,
   deleteSurplusItemFromFirestore,
-  deleteMerchantPartnerFromFirestore
+  deleteMerchantPartnerFromFirestore,
+  fetchUserProfileFromFirestore,
+  saveMerchantPartnerToFirestore
 } from './firebase/db';
 import { 
   submitOrderToBackend, 
@@ -47,7 +49,12 @@ import {
   fetchOrdersFromBackend,
   registerCatalogItemOnBackend
 } from './firebase/orders';
-import { getAuthHeaders, setPortalSessionToken } from './firebase/authHeaders';
+import {
+  getAuthHeaders,
+  setPortalSessionToken,
+  getPortalSessionToken,
+  clearPersistedPortalSessionToken
+} from './firebase/authHeaders';
 import { 
   CUSTOMER_SERVICE_FEE_FILS,
   DEFAULT_PLATFORM_SETTINGS, 
@@ -55,12 +62,11 @@ import {
   aedToFils, 
   filsToAed, 
   getCustomerItemPriceAed,
-  calculateIncludedVatFils, 
   formatSequentialInvoiceNumber 
 } from './config/platformConfig';
 import { useAuth } from './context/AuthContext';
 import { clearLocalUserSessionStorage, isVerifiedFirebaseAdminUser } from './firebase/auth';
-import { APP_VERSION } from './pwa/appVersion';
+import { trackAnalyticsEvent } from './utils/analytics';
 import { Header } from './components/Header';
 import { EcoTicker } from './components/EcoTicker';
 import { CategoryFilter, PriceSortOption } from './components/CategoryFilter';
@@ -89,6 +95,7 @@ import { RestaurantPartnerModal } from './components/RestaurantPartnerModal';
 import { SocialLinksRewardsBanner } from './components/SocialLinksRewardsBanner';
 import { PWAUpdateBanner } from './components/PWAUpdateBanner';
 import { WebsiteQRModal } from './components/WebsiteQRModal';
+import { AnalyticsConsentBanner } from './components/AnalyticsConsentBanner';
 import { 
   Leaf, 
   ShieldCheck, 
@@ -276,6 +283,47 @@ export default function App() {
     );
   };
 
+  const handleUpdateMerchantDeliverySettings = (
+    merchantId: string,
+    updates: {
+      offersDelivery: boolean;
+      deliveryFeeFils: number;
+      minDeliveryOrderFils: number;
+      acceptsCardAtRestaurant: boolean;
+    }
+  ) => {
+    setMerchantPartners((prev) =>
+      prev.map((m) => {
+        if (m.id !== merchantId) return m;
+        const nextPartner: MerchantPartner = {
+          ...m,
+          offersDelivery: updates.offersDelivery,
+          deliveryFeeFils: updates.deliveryFeeFils,
+          minDeliveryOrderFils: updates.minDeliveryOrderFils,
+          acceptsCardAtRestaurant: updates.acceptsCardAtRestaurant,
+        };
+        void saveMerchantPartnerToFirestore(nextPartner);
+        return nextPartner;
+      })
+    );
+    setItems((prev) =>
+      prev.map((it) =>
+        it.merchant.id === merchantId
+          ? {
+              ...it,
+              merchant: {
+                ...it.merchant,
+                offersDelivery: updates.offersDelivery,
+                deliveryFeeFils: updates.deliveryFeeFils,
+                minDeliveryOrderFils: updates.minDeliveryOrderFils,
+                acceptsCardAtRestaurant: updates.acceptsCardAtRestaurant,
+              },
+            }
+          : it
+      )
+    );
+  };
+
   const isItemStoreClosed = (item: SurplusItem): boolean => {
     if (item.merchant.isOpen === false) return true;
     const matched = merchantPartners.find(
@@ -351,6 +399,7 @@ export default function App() {
     lastSyncedAuthUidRef.current = nextUid;
 
     if (currentUser && !currentUser.isAnonymous) {
+      let cancelled = false;
       setCustomerProfile((prev) => {
         if (prev && prev.id === currentUser.uid) {
           return prev;
@@ -373,8 +422,87 @@ export default function App() {
           joinedAt: new Date().toISOString(),
         };
       });
+
+      // Hydrate persisted Firestore /users/{uid} profile (saved phone, name, addresses) so returning customers are never re-asked
+      void fetchUserProfileFromFirestore(currentUser.uid).then((savedDoc) => {
+        if (cancelled || !savedDoc) return;
+        setCustomerProfile((prev) => {
+          const base: CustomerProfile = prev && prev.id === currentUser.uid
+            ? prev
+            : {
+                id: currentUser.uid,
+                name: currentUser.displayName || currentUser.email?.split('@')[0] || 'Flaster Account',
+                phone: currentUser.phone || '',
+                email: currentUser.email || '',
+                savedAddresses: [],
+                loyaltyPoints: 0,
+                joinedAt: new Date().toISOString(),
+              };
+          return {
+            ...base,
+            name: savedDoc.name || base.name,
+            phone: savedDoc.phone || base.phone,
+            email: savedDoc.email || base.email,
+            emailVerified: Boolean(savedDoc.emailVerified || currentUser.emailVerified || base.emailVerified),
+            savedAddresses:
+              Array.isArray(savedDoc.savedAddresses) && savedDoc.savedAddresses.length > 0
+                ? savedDoc.savedAddresses
+                : base.savedAddresses,
+            loyaltyPoints:
+              typeof savedDoc.loyaltyPoints === 'number'
+                ? Math.max(base.loyaltyPoints || 0, savedDoc.loyaltyPoints)
+                : base.loyaltyPoints,
+            joinedAt: savedDoc.createdAt || base.joinedAt,
+          };
+        });
+      });
+
+      return () => {
+        cancelled = true;
+      };
     }
   }, [currentUser, lang]);
+
+  // Auto-restore 90-day restaurant portal session on boot (so restaurants stay signed in across app closes/refreshes)
+  useEffect(() => {
+    const token = getPortalSessionToken();
+    if (!token) return;
+    let active = true;
+    void (async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/auth/merchant-session', { headers });
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+        if (res.ok && data.success && data.merchant) {
+          setAuthenticatedMerchant(data.merchant as MerchantAccountPublicInfo);
+          setIsMerchantAuthenticated(true);
+        } else if (res.status === 401 || res.status === 403) {
+          clearPersistedPortalSessionToken();
+        }
+      } catch {
+        // Offline / transient network error — keep persisted token for next check
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Privacy-safe analytics: record one session_start per browser session (no PII)
+  useEffect(() => {
+    try {
+      const flag = 'flaster_analytics_session_started_v1';
+      if (!sessionStorage.getItem(flag)) {
+        sessionStorage.setItem(flag, '1');
+        trackAnalyticsEvent('session_start', {
+          visitorId: currentUser?.uid || undefined,
+        });
+      }
+    } catch {
+      trackAnalyticsEvent('session_start');
+    }
+  }, []);
 
   // Intercept one-click Email Magic Link verification (?verifyEmailToken=...&email=...)
   useEffect(() => {
@@ -657,13 +785,11 @@ export default function App() {
     }
   };
 
-  // Fetch dynamic regions and categories from database API
-  useEffect(() => {
-    let active = true;
+  const refreshRegionsAndCategories = React.useCallback(() => {
     fetch('/api/regions')
       .then((res) => res.json())
       .then((data) => {
-        if (active && data.success && Array.isArray(data.regions)) {
+        if (data.success && Array.isArray(data.regions)) {
           setRegions(data.regions);
         }
       })
@@ -674,18 +800,19 @@ export default function App() {
     fetch('/api/categories')
       .then((res) => res.json())
       .then((data) => {
-        if (active && data.success && Array.isArray(data.categories)) {
+        if (data.success && Array.isArray(data.categories)) {
           setCategories(data.categories);
         }
       })
       .catch((err) => {
         console.warn('[App] Categories fetch failed:', err instanceof Error ? err.message : err);
       });
-
-    return () => {
-      active = false;
-    };
   }, []);
+
+  // Fetch dynamic regions and categories from database API
+  useEffect(() => {
+    refreshRegionsAndCategories();
+  }, [refreshRegionsAndCategories]);
 
   // Real-time Order Synchronization across Customer, Merchant Kitchen, and Admin views
   useEffect(() => {
@@ -894,6 +1021,26 @@ export default function App() {
     0
   );
 
+  // Select item helper that tracks restaurant_viewed & item_viewed analytics
+  const handleSelectItemWithAnalytics = (item: SurplusItem) => {
+    setSelectedItem(item);
+    const visitorId = currentUser?.uid || customerProfile?.id;
+    trackAnalyticsEvent('item_viewed', {
+      visitorId,
+      itemId: item.id,
+      itemTitle: item.title.en || item.title.ar,
+      merchantId: item.merchant.id,
+      merchantName: item.merchant.name || item.merchant.nameAr,
+    });
+    if (item.merchant.id || item.merchant.name) {
+      trackAnalyticsEvent('restaurant_viewed', {
+        visitorId,
+        merchantId: item.merchant.id || item.merchant.name,
+        merchantName: item.merchant.nameAr || item.merchant.name,
+      });
+    }
+  };
+
   // Quick Add Item
   const handleQuickAdd = (item: SurplusItem) => {
     if (isItemStoreClosed(item)) {
@@ -906,6 +1053,13 @@ export default function App() {
       setTimeout(() => setLiveNotification(null), 4000);
       return;
     }
+    trackAnalyticsEvent('add_to_cart', {
+      visitorId: currentUser?.uid || customerProfile?.id,
+      itemId: item.id,
+      itemTitle: item.title.en || item.title.ar,
+      merchantId: item.merchant.id,
+      merchantName: item.merchant.name || item.merchant.nameAr,
+    });
     setCartItems((prev) => {
       const existing = prev.find((ci) => ci.item.id === item.id);
       if (existing) {
@@ -930,6 +1084,13 @@ export default function App() {
       setTimeout(() => setLiveNotification(null), 4000);
       return;
     }
+    trackAnalyticsEvent('add_to_cart', {
+      visitorId: currentUser?.uid || customerProfile?.id,
+      itemId: item.id,
+      itemTitle: item.title.en || item.title.ar,
+      merchantId: item.merchant.id,
+      merchantName: item.merchant.name || item.merchant.nameAr,
+    });
     setCartItems((prev) => {
       const existing = prev.find((ci) => ci.item.id === item.id);
       if (existing) {
@@ -963,6 +1124,12 @@ export default function App() {
       setTimeout(() => setLiveNotification(null), 4000);
       return;
     }
+    trackAnalyticsEvent('checkout_started', {
+      visitorId: currentUser?.uid || customerProfile?.id,
+      merchantId: item.merchant.id,
+      merchantName: item.merchant.name || item.merchant.nameAr,
+      itemId: item.id,
+    });
     if (!isCustomerVerified) {
       setPendingCheckoutAfterAuth([{ item, quantity }]);
       setSelectedItem(null);
@@ -978,6 +1145,11 @@ export default function App() {
   // Initiate Checkout for Cart (Blocked until phone or fallback email is verified)
   const handleInitiateCartCheckout = () => {
     if (cartItems.length === 0) return;
+    trackAnalyticsEvent('checkout_started', {
+      visitorId: currentUser?.uid || customerProfile?.id,
+      merchantId: cartItems[0]?.item.merchant.id,
+      merchantName: cartItems[0]?.item.merchant.name || cartItems[0]?.item.merchant.nameAr,
+    });
     if (!isCustomerVerified) {
       setPendingCheckoutAfterAuth(cartItems);
       setIsCartOpen(false);
@@ -1054,9 +1226,34 @@ export default function App() {
     }
 
     const customerUid = currentUser?.uid || customerProfile?.id || 'customer-rak-demo';
-    const primaryMerchantId = itemsForOrder[0]?.item.merchant.id || 'merchant-waldorf';
+    const firstItem = itemsForOrder[0]?.item;
+    const matchedOrderPartner = merchantPartners.find(
+      (m) =>
+        (firstItem?.merchant.id && m.id === firstItem.merchant.id) ||
+        (firstItem?.merchant.name && m.name.toLowerCase() === firstItem.merchant.name.toLowerCase()) ||
+        (firstItem?.merchant.nameAr && m.nameAr === firstItem.merchant.nameAr)
+    );
+    const primaryMerchantId =
+      firstItem?.merchant.id || matchedOrderPartner?.id || '';
+    if (!primaryMerchantId) {
+      return {
+        success: false,
+        error:
+          lang === 'ar'
+            ? 'تعذر تحديد المطعم لهذا الصنف. يرجى تحديث الصفحة والمحاولة مجدداً.'
+            : 'Could not identify the restaurant for this item. Please refresh and try again.',
+      };
+    }
 
-    // Submit authoritative order to backend endpoint (/api/orders/create) — Pickup & Pay at Restaurant only
+    const isRestaurantDelivery =
+      details.fulfillmentType === 'delivery' &&
+      Boolean(matchedOrderPartner?.offersDelivery || firstItem?.merchant.offersDelivery);
+    const resolvedFulfillment: 'pickup' | 'delivery' = isRestaurantDelivery ? 'delivery' : 'pickup';
+    const resolvedDeliveryFeeFils = isRestaurantDelivery
+      ? Math.max(0, Math.round(matchedOrderPartner?.deliveryFeeFils ?? firstItem?.merchant.deliveryFeeFils ?? 0))
+      : 0;
+
+    // Submit authoritative order to backend endpoint (/api/orders/create) — Pay at Restaurant (Pickup or Optional Restaurant-Own Delivery)
     const serverRes = await submitOrderToBackend({
       customerId: customerUid,
       customerName: details.customerName,
@@ -1068,8 +1265,8 @@ export default function App() {
         itemId: ci.item.id,
         quantity: ci.quantity,
       })),
-      fulfillmentType: 'pickup',
-      deliveryAddress: undefined,
+      fulfillmentType: resolvedFulfillment,
+      deliveryAddress: isRestaurantDelivery ? details.deliveryAddress?.trim() : undefined,
       paymentMethod: 'pickup_cash',
       paymentStatus: 'pay_at_pickup',
       paymentGateway: 'Pay at Restaurant',
@@ -1132,8 +1329,17 @@ export default function App() {
         ...ord,
         code: normalizedPickupCode,
         pickupCode: normalizedPickupCode,
-        fulfillmentType: 'pickup',
-        deliveryAddress: undefined,
+        fulfillmentType: ord.fulfillmentType || resolvedFulfillment,
+        deliveryAddress:
+          (ord.fulfillmentType || resolvedFulfillment) === 'delivery'
+            ? ord.deliveryAddress || details.deliveryAddress?.trim()
+            : undefined,
+        deliveryFeeFils:
+          typeof ord.deliveryFeeFils === 'number' ? ord.deliveryFeeFils : resolvedDeliveryFeeFils,
+        deliveryFeeAed:
+          typeof ord.deliveryFeeAed === 'number'
+            ? ord.deliveryFeeAed
+            : filsToAed(typeof ord.deliveryFeeFils === 'number' ? ord.deliveryFeeFils : resolvedDeliveryFeeFils),
         paymentMethod: 'pickup_cash',
         paymentStatus: 'pay_at_pickup',
         paymentGateway: 'Pay at Restaurant',
@@ -1170,7 +1376,7 @@ export default function App() {
               idx === 0 && serverRes.success && typeof serverRes.serviceFeeFils === 'number'
                 ? serverRes.serviceFeeFils
                 : CUSTOMER_SERVICE_FEE_FILS * Math.max(1, ci.quantity);
-            const deliveryFeeFils = 0;
+            const deliveryFeeFils = idx === 0 ? resolvedDeliveryFeeFils : 0;
             const discountFils =
               idx === 0
                 ? serverRes.success && typeof serverRes.pointsDiscountFils === 'number'
@@ -1180,13 +1386,8 @@ export default function App() {
             const finalPaidFils =
               idx === 0 && serverRes.success && typeof serverRes.totalFils === 'number'
                 ? serverRes.totalFils
-                : Math.max(0, subtotalFils + serviceFeeFils - discountFils);
+                : Math.max(0, subtotalFils + serviceFeeFils + deliveryFeeFils - discountFils);
             const finalPaid = filsToAed(finalPaidFils);
-            const vatFils =
-              idx === 0 && serverRes.success && typeof serverRes.vatFils === 'number'
-                ? serverRes.vatFils
-                : calculateIncludedVatFils(finalPaidFils);
-            const vatAed = filsToAed(vatFils);
             const seqNum = nextInvSeq + idx;
             const formattedInv =
               (idx === 0 && serverRes.success && serverRes.invoiceNumber) ||
@@ -1198,7 +1399,7 @@ export default function App() {
                 m.name === ci.item.merchant.name ||
                 m.nameAr === ci.item.merchant.nameAr
             );
-            // Commission model: per-store admin override or platform default
+            // Commission model: strictly on food subtotal only (never on delivery fee)
             const frozenCommissionPercent =
               matchedPartner?.commissionPercent ?? platformSettings.defaultCommissionPercent;
             const frozenCommissionFils = Math.round((subtotalFils * frozenCommissionPercent) / 100);
@@ -1208,6 +1409,7 @@ export default function App() {
               ...ci.item,
               merchant: {
                 ...ci.item.merchant,
+                id: ci.item.merchant.id || matchedPartner?.id || primaryMerchantId,
                 phone: ci.item.merchant.phone || matchedPartner?.phone,
               },
             };
@@ -1224,8 +1426,6 @@ export default function App() {
               deliveryFeeFils,
               pointsDiscountFils: discountFils,
               totalFils: finalPaidFils,
-              vatFils,
-              vatAed,
               commissionPercentAtOrder: frozenCommissionPercent,
               platformCommissionFils: frozenCommissionFils,
               merchantEarningsFils: frozenMerchantEarningsFils,
@@ -1233,7 +1433,7 @@ export default function App() {
               quantity: ci.quantity,
               totalAed: finalPaid,
               serviceFeeAed: filsToAed(serviceFeeFils),
-              deliveryFeeAed: 0,
+              deliveryFeeAed: filsToAed(deliveryFeeFils),
               pointsDiscountAed: filsToAed(discountFils),
               pointsRedeemed: idx === 0 ? authoritativePointsRedeemed : 0,
               refundStatus: 'none',
@@ -1244,8 +1444,8 @@ export default function App() {
               pickupDate: ci.item.pickupDate,
               status: 'active',
               workflowStatus: 'placed',
-              fulfillmentType: 'pickup',
-              deliveryAddress: undefined,
+              fulfillmentType: resolvedFulfillment,
+              deliveryAddress: isRestaurantDelivery ? details.deliveryAddress?.trim() : undefined,
               customerId: customerUid,
               customerName: details.customerName,
               customerPhone: details.customerPhone,
@@ -1260,6 +1460,14 @@ export default function App() {
     newOrders.forEach((ord) => {
       void saveOrderToFirestore(ord, customerUid);
       void saveTransactionLedgerToFirestore(ord, customerUid);
+    });
+
+    trackAnalyticsEvent('order_placed', {
+      visitorId: customerUid,
+      merchantId: primaryMerchantId,
+      merchantName: firstItem?.merchant.nameAr || firstItem?.merchant.name,
+      itemId: firstItem?.id,
+      itemTitle: firstItem?.title.en || firstItem?.title.ar,
     });
 
     // Decrement stock for each
@@ -1358,6 +1566,7 @@ export default function App() {
       | 'accepted'
       | 'preparing'
       | 'ready_for_pickup'
+      | 'out_for_delivery'
       | 'completed'
       | 'cancelled'
       | null = null;
@@ -1365,6 +1574,7 @@ export default function App() {
     else if (status === 'accepted') serverStatus = 'accepted';
     else if (status === 'preparing') serverStatus = 'preparing';
     else if (status === 'ready') serverStatus = 'ready_for_pickup';
+    else if (status === 'out_for_delivery') serverStatus = 'out_for_delivery';
     else if (status === 'completed' || status === 'collected' || status === 'picked_up' || status === 'delivered') serverStatus = 'completed';
     else if (status === 'cancelled') serverStatus = 'cancelled';
 
@@ -1541,6 +1751,11 @@ export default function App() {
       })
     );
     void updateTransactionLedgerStatusInFirestore(orderId, 'cancelled');
+    trackAnalyticsEvent('order_cancelled', {
+      visitorId: currentUser?.uid || customerProfile?.id,
+      merchantId: target.item?.merchant?.id,
+      merchantName: target.item?.merchant?.nameAr || target.item?.merchant?.name,
+    });
 
     if (target.pointsRedeemed && target.pointsRedeemed > 0) {
       persistLoyaltyPointsDelta(
@@ -1625,6 +1840,7 @@ export default function App() {
   };
 
   const handleMerchantLogout = () => {
+    clearPersistedPortalSessionToken();
     setPortalSessionToken(null);
     setIsMerchantAuthenticated(false);
     setAuthenticatedMerchant(null);
@@ -1699,11 +1915,15 @@ export default function App() {
         phone: activePartner?.phone || authenticatedMerchant?.phone,
         isOpen: activePartner?.isOpen !== false,
         offersDelivery: Boolean(activePartner?.offersDelivery),
+        deliveryFeeFils: activePartner?.deliveryFeeFils,
+        minDeliveryOrderFils: activePartner?.minDeliveryOrderFils,
+        acceptsCardAtRestaurant: activePartner?.acceptsCardAtRestaurant,
         lat: activePartner?.lat ?? 25.7925,
         lng: activePartner?.lng ?? 55.9555,
       },
       category: newListingData.category,
       offerType: newListingData.offerType === 'discounted' ? 'discounted' : 'surplus',
+      deliveryAvailable: newListingData.deliveryAvailable !== false,
       imageUrl: newListingData.imageUrl,
       discountPercent: Math.max(
         5,
@@ -1804,6 +2024,7 @@ export default function App() {
           },
           category: updated.category || it.category,
           offerType: updated.offerType ?? it.offerType ?? 'surplus',
+          deliveryAvailable: updated.deliveryAvailable ?? it.deliveryAvailable ?? true,
           imageUrl: updated.imageUrl || it.imageUrl,
           originalPrice: nextOriginal,
           discountedPrice: nextDiscounted,
@@ -1919,6 +2140,7 @@ export default function App() {
         neighborhood: it.merchant.neighborhoodAr || it.merchant.neighborhood,
         category: it.category,
         offerType: it.offerType === 'discounted' ? 'discounted' : 'surplus',
+        deliveryAvailable: it.deliveryAvailable !== false,
         originalPrice: it.originalPrice,
         discountedPrice: it.discountedPrice,
         stock: it.stockRemaining,
@@ -2060,12 +2282,52 @@ export default function App() {
     return applyPriceSort([...exactMatches, ...otherItems].slice(0, Math.max(10, exactMatches.length)));
   }, [items, pausedListingIds, selectedOfferSection, selectedLocation, regions, selectedCategory, showFavoritesOnly, favorites, filterExpiringOnly, searchQuery, priceSort]);
 
-  const activeOrdersCount = orders.filter((o) => o.status === 'active').length;
+  // Debounced privacy-safe search analytics (tracks term + whether it had results)
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const timer = window.setTimeout(() => {
+      trackAnalyticsEvent('search_used', {
+        visitorId: currentUser?.uid || customerProfile?.id,
+        searchTerm: q,
+        hadResults: filteredItems.length > 0,
+      });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, filteredItems.length, currentUser?.uid, customerProfile?.id]);
+
+  const activeOrdersList = orders.filter(
+    (o) =>
+      o.status === 'active' &&
+      o.workflowStatus !== 'completed' &&
+      o.workflowStatus !== 'cancelled'
+  );
+  const activeOrdersCount = activeOrdersList.length;
+  const primaryActiveOrder = activeOrdersList[0] || null;
   const rescuedMealsCount = orders.reduce((sum, o) => sum + o.quantity, 0);
   const totalSavedAed = orders.reduce((sum, o) => sum + (o.item.originalPrice - o.item.discountedPrice) * o.quantity, 0);
 
+  // Resolve restaurant delivery config for current checkout items
+  const activeCheckoutMerchantConfig = React.useMemo(() => {
+    const firstItem = checkoutItems[0]?.item;
+    if (!firstItem) return undefined;
+    const partner = merchantPartners.find(
+      (m) =>
+        (firstItem.merchant.id && m.id === firstItem.merchant.id) ||
+        m.name === firstItem.merchant.name ||
+        m.nameAr === firstItem.merchant.nameAr
+    );
+    const allItemsDeliverable = checkoutItems.every((ci) => ci.item.deliveryAvailable !== false);
+    return {
+      offersDelivery: Boolean((partner?.offersDelivery || firstItem.merchant.offersDelivery) && allItemsDeliverable),
+      deliveryFeeFils: partner?.deliveryFeeFils ?? firstItem.merchant.deliveryFeeFils ?? 0,
+      minDeliveryOrderFils: partner?.minDeliveryOrderFils ?? firstItem.merchant.minDeliveryOrderFils ?? 0,
+      acceptsCardAtRestaurant: Boolean(partner?.acceptsCardAtRestaurant ?? firstItem.merchant.acceptsCardAtRestaurant ?? true),
+    };
+  }, [checkoutItems, merchantPartners]);
+
   return (
-    <div className="flaster-page-canvas min-h-screen w-full max-w-full flex flex-col bg-white text-[#1C1917] selection:bg-[#DC2626] selection:text-white relative transition-colors duration-200">
+    <div className="flaster-page-canvas pwa-safe-bottom min-h-screen w-full max-w-full flex flex-col bg-white text-[#1C1917] selection:bg-[#DC2626] selection:text-white relative transition-colors duration-200">
       <GlobalDomTranslator lang={lang} />
       
       {/* Floating Live Notification Alert Toast */}
@@ -2127,6 +2389,9 @@ export default function App() {
         }}
         onOpenPartnerModal={() => setIsPartnerModalOpen(true)}
         onLogoutCustomer={async () => {
+          trackAnalyticsEvent('sign_out', {
+            visitorId: currentUser?.uid || customerProfile?.id,
+          });
           // 1. Fully sign out Firebase Auth & clear AuthContext synchronously
           try {
             await signOut();
@@ -2135,6 +2400,7 @@ export default function App() {
           }
 
           // 2. Clear all locally stored user/session/wallet/cart/portal state (keeps SW & Web Push intact)
+          clearPersistedPortalSessionToken();
           setPortalSessionToken(null);
           clearLocalUserSessionStorage();
           lastSyncedAuthUidRef.current = null;
@@ -2181,6 +2447,8 @@ export default function App() {
             listings={merchantListings}
             lang={lang}
             regions={regions}
+            categories={categories}
+            onRefreshRegionsCategories={refreshRegionsAndCategories}
             commissionRate={platformCommissionRate}
             onCommissionRateChange={setPlatformCommissionRate}
             merchantPartners={merchantPartners}
@@ -2248,6 +2516,7 @@ export default function App() {
             }
             onToggleMerchantOpen={handleToggleMerchantOpen}
             onUpdateMerchantNotificationSettings={handleUpdateMerchantNotificationSettings}
+            onUpdateMerchantDeliverySettings={handleUpdateMerchantDeliverySettings}
             platformCommissionPercent={platformCommissionRate}
             platformSettings={platformSettings}
             onUpdateStock={handleUpdateStock}
@@ -2263,6 +2532,40 @@ export default function App() {
         </main>
       ) : (
         <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8 w-full">
+
+          {/* Compact Live Active-Order Tracking Bar (shown when customer has an active order) */}
+          {primaryActiveOrder && (
+            <button
+              type="button"
+              onClick={() => setIsOrdersOpen(true)}
+              className="w-full min-h-[56px] px-4 py-3 rounded-2xl bg-[#9E1B28] hover:bg-[#821520] text-white shadow-md flex items-center justify-between gap-3 text-start transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-300 animate-pulse shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-extrabold truncate">
+                    {lang === 'ar'
+                      ? `طلبك النشط من ${primaryActiveOrder.item.merchant.nameAr || primaryActiveOrder.item.merchant.name}`
+                      : `Active order at ${primaryActiveOrder.item.merchant.name}`}
+                    {activeOrdersCount > 1 ? ` (+${activeOrdersCount - 1})` : ''}
+                  </div>
+                  <div className="text-[11px] text-amber-200 font-bold truncate">
+                    {(() => {
+                      const wf = primaryActiveOrder.workflowStatus || 'placed';
+                      if (wf === 'out_for_delivery') return lang === 'ar' ? 'الحالة: في الطريق للتوصيل' : 'Status: Out for delivery';
+                      if (wf === 'ready') return lang === 'ar' ? 'الحالة: جاهز للاستلام الآن' : 'Status: Ready for pickup';
+                      if (wf === 'preparing') return lang === 'ar' ? 'الحالة: جاري التحضير في المطبخ' : 'Status: Preparing';
+                      if (wf === 'accepted') return lang === 'ar' ? 'الحالة: تم قبول الطلب من المطعم' : 'Status: Accepted by restaurant';
+                      return lang === 'ar' ? 'الحالة: تم إرسال الطلب للمطعم' : 'Status: Placed — awaiting restaurant';
+                    })()}
+                  </div>
+                </div>
+              </div>
+              <span className="px-3 py-1.5 rounded-xl bg-white/15 text-xs font-extrabold shrink-0">
+                {lang === 'ar' ? 'متابعة الطلب' : 'Track Order'}
+              </span>
+            </button>
+          )}
           
           {/* Official Linktree Hub Banner (Follow Rewards Live Inside My Points Modal) */}
           <SocialLinksRewardsBanner
@@ -2274,7 +2577,7 @@ export default function App() {
           <SunsetUrgencyBanner
             items={items}
             lang={lang}
-            onSelectItem={(item) => setSelectedItem(item)}
+            onSelectItem={handleSelectItemWithAnalytics}
           />
 
           {/* Main Homepage Promotional Showcase (Max-tier Partner Stores & Featured Items — No Subscription Info Shown to Consumers) */}
@@ -2305,7 +2608,7 @@ export default function App() {
                     <button
                       key={featured.id}
                       type="button"
-                      onClick={() => setSelectedItem(featured)}
+                      onClick={() => handleSelectItemWithAnalytics(featured)}
                       className="snap-start shrink-0 w-64 sm:w-72 rounded-xl bg-white border border-[#EAE4DC] hover:border-[#9E1B28] overflow-hidden text-start shadow-2xs hover:shadow-md transition-all cursor-pointer group"
                     >
                       <div className="relative h-32 bg-stone-100 overflow-hidden">
@@ -2471,7 +2774,7 @@ export default function App() {
                 favorites={favorites}
                 regions={regions}
                 onToggleFavorite={handleToggleFavorite}
-                onSelectItem={(item) => setSelectedItem(item)}
+                onSelectItem={handleSelectItemWithAnalytics}
                 onQuickAdd={handleQuickAdd}
                 onDirectCheckout={(item) => handleInitiateDirectCheckout(item, 1)}
                 onOpenAdminAddStore={() => handleViewModeChange('admin')}
@@ -2523,7 +2826,7 @@ export default function App() {
                     isFavorite={favorites.includes(item.id)}
                     isStoreClosed={isItemStoreClosed(item)}
                     onToggleFavorite={handleToggleFavorite}
-                    onSelect={(it) => setSelectedItem(it)}
+                    onSelect={handleSelectItemWithAnalytics}
                     onQuickAdd={handleQuickAdd}
                   />
                 ))}
@@ -2584,7 +2887,7 @@ export default function App() {
         </main>
       )}
 
-      {/* Minimal Footer: Copyright, Ras Al Khaimah Licensing Statement & App Version */}
+      {/* Minimal Footer: Copyright & Ras Al Khaimah Licensing Statement */}
       <footer className="bg-[#FFFDF9] border-t border-[#EAE4DC] mt-16 text-xs text-[#78716C] py-6">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#78716C] text-center sm:text-start">
@@ -2596,9 +2899,6 @@ export default function App() {
                 {lang === 'ar'
                   ? 'مرخص ومعتمد في إمارة رأس الخيمة • دولة الإمارات العربية المتحدة'
                   : 'Licensed and certified in Ras Al Khaimah • United Arab Emirates'}
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-[#FAF7F2] border border-[#EAE4DC] text-[10px] font-bold text-[#57534E]">
-                v{APP_VERSION}
               </span>
             </div>
           </div>
@@ -2648,6 +2948,8 @@ export default function App() {
         lang={lang}
         customerPointsBalance={loyaltyPoints}
         customerProfile={customerProfile}
+        platformSettings={platformSettings}
+        merchantDeliveryConfig={activeCheckoutMerchantConfig}
         onPaymentSuccess={handlePaymentSuccess}
       />
 
@@ -2781,6 +3083,15 @@ export default function App() {
 
       {/* Non-intrusive PWA Update Banner (only shown if update awaits user confirmation) */}
       <PWAUpdateBanner lang={lang} />
+
+      {/* Privacy & Anonymous Usage Statistics Notice Banner */}
+      <AnalyticsConsentBanner
+        lang={lang}
+        onOpenPrivacy={() => {
+          setLegalInitialTab('privacy');
+          setIsLegalModalOpen(true);
+        }}
+      />
 
     </div>
   );

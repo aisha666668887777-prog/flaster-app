@@ -182,6 +182,7 @@ export function mapFirestoreToSurplusItem(docData: FirestoreSurplusItem): Surplu
     allergens: allergensList,
     ingredients: docData.ingredients || undefined,
     isHalal: docData.isHalal ?? true,
+    deliveryAvailable: docData.deliveryAvailable !== false,
     tags: docData.tags || ['Flaster', 'Zero Waste', 'Fresh Halal'],
   };
 }
@@ -991,6 +992,15 @@ export function buildPublicMerchantPayload(
     neighborhoodAr: String(merchant.neighborhoodAr || 'رأس الخيمة').slice(0, 120),
     isOpen: merchant.isOpen !== false,
     offersDelivery: Boolean(merchant.offersDelivery ?? false),
+    deliveryFeeFils:
+      typeof merchant.deliveryFeeFils === 'number' && Number.isFinite(merchant.deliveryFeeFils)
+        ? Math.max(0, Math.round(merchant.deliveryFeeFils))
+        : 0,
+    minDeliveryOrderFils:
+      typeof merchant.minDeliveryOrderFils === 'number' && Number.isFinite(merchant.minDeliveryOrderFils)
+        ? Math.max(0, Math.round(merchant.minDeliveryOrderFils))
+        : 0,
+    acceptsCardAtRestaurant: merchant.acceptsCardAtRestaurant !== false,
     isVerified: Boolean(merchant.isVerified ?? true),
     isSpotlight: Boolean(isSpotlight),
     activeListingsCount: Math.max(0, Math.round(Number(merchant.activeListingsCount || 0))),
@@ -1147,6 +1157,13 @@ export function subscribeToMerchantPartners(
               commissionPercent: 15,
               isOpen: data.isOpen !== false,
               offersDelivery: Boolean(data.offersDelivery ?? false),
+              deliveryFeeFils:
+                typeof data.deliveryFeeFils === 'number' ? Math.max(0, Math.round(data.deliveryFeeFils)) : 0,
+              minDeliveryOrderFils:
+                typeof data.minDeliveryOrderFils === 'number'
+                  ? Math.max(0, Math.round(data.minDeliveryOrderFils))
+                  : 0,
+              acceptsCardAtRestaurant: data.acceptsCardAtRestaurant !== false,
               isVerified: Boolean(data.isVerified ?? true),
               isSpotlight: Boolean(
                 data.isSpotlight ?? (data.subscriptionTier === 'max' && !data.disabled)
@@ -1387,7 +1404,7 @@ export async function migrateLegacyMerchantPrivateFieldsInFirestore(): Promise<{
 }
 
 /**
- * Subscribes to platform settings (TRN, Support Phone, Default Commission) in Firestore.
+ * Subscribes to platform settings (Business Name, Support Phone, Default Commission, Loyalty) in Firestore.
  */
 export function subscribeToPlatformSettings(
   onUpdate: (settings: PlatformSettings) => void
@@ -1404,7 +1421,6 @@ export function subscribeToPlatformSettings(
             businessName: data.businessName || DEFAULT_PLATFORM_SETTINGS.businessName,
             businessNameEn: data.businessNameEn || data.businessName || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
             businessNameAr: data.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
-            trn: typeof data.trn === 'string' ? data.trn : DEFAULT_PLATFORM_SETTINGS.trn,
             supportPhoneE164:
               data.supportPhoneE164 || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164,
             supportWhatsappDigits:
@@ -1414,6 +1430,14 @@ export function subscribeToPlatformSettings(
               typeof data.defaultCommissionPercent === 'number'
                 ? data.defaultCommissionPercent
                 : DEFAULT_PLATFORM_SETTINGS.defaultCommissionPercent,
+            welcomeBonusPoints:
+              typeof data.welcomeBonusPoints === 'number'
+                ? Math.max(0, Math.round(data.welcomeBonusPoints))
+                : DEFAULT_PLATFORM_SETTINGS.welcomeBonusPoints,
+            pointsPerAed:
+              typeof data.pointsPerAed === 'number'
+                ? Math.max(1, Math.round(data.pointsPerAed))
+                : DEFAULT_PLATFORM_SETTINGS.pointsPerAed,
             sequentialInvoiceCounter:
               typeof data.sequentialInvoiceCounter === 'number'
                 ? data.sequentialInvoiceCounter
@@ -1448,7 +1472,6 @@ export async function savePlatformSettingsToFirestore(
       businessName: settings.businessName || settings.businessNameEn || DEFAULT_PLATFORM_SETTINGS.businessName,
       businessNameEn: settings.businessNameEn || settings.businessName || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
       businessNameAr: settings.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
-      trn: (settings.trn ?? DEFAULT_PLATFORM_SETTINGS.trn).slice(0, 32),
       supportPhoneE164: (
         settings.supportPhoneE164 || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164
       ).slice(0, 32),
@@ -1459,11 +1482,18 @@ export async function savePlatformSettingsToFirestore(
         0,
         120
       ),
-      vatRatePercent: 5,
       defaultCommissionPercent:
         typeof settings.defaultCommissionPercent === 'number'
           ? settings.defaultCommissionPercent
           : 15,
+      welcomeBonusPoints:
+        typeof settings.welcomeBonusPoints === 'number'
+          ? Math.max(0, Math.round(settings.welcomeBonusPoints))
+          : DEFAULT_PLATFORM_SETTINGS.welcomeBonusPoints,
+      pointsPerAed:
+        typeof settings.pointsPerAed === 'number'
+          ? Math.max(1, Math.round(settings.pointsPerAed))
+          : DEFAULT_PLATFORM_SETTINGS.pointsPerAed,
       sequentialInvoiceCounter:
         typeof settings.sequentialInvoiceCounter === 'number'
           ? settings.sequentialInvoiceCounter
@@ -1587,14 +1617,13 @@ export async function saveOrderToFirestore(order: Order, customerUid?: string): 
       subtotalFils: order.subtotalFils ?? Math.round(order.totalAed * 100),
       serviceFeeFils:
         order.serviceFeeFils ?? CUSTOMER_SERVICE_FEE_FILS * Math.max(1, order.quantity || 1),
-      deliveryFeeFils: 0,
+      deliveryFeeFils: Math.max(0, Math.round(order.deliveryFeeFils ?? 0)),
       pointsDiscountFils: order.pointsDiscountFils ?? Math.round((order.pointsDiscountAed || 0) * 100),
       pointsRedeemed: order.pointsRedeemed ?? 0,
-      vatFils: order.vatFils ?? Math.round(((order.totalAed * 100) * 5) / 105),
       totalFils: order.totalFils ?? Math.round(order.totalAed * 100),
       status: order.workflowStatus || 'placed',
       workflowStatus: order.workflowStatus || 'placed',
-      fulfillmentType: 'pickup',
+      fulfillmentType: order.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
       paymentMethod: order.paymentMethod,
       pickupCode: (order.pickupCode || order.code || '').slice(0, 32),
       refundStatus: order.refundStatus || 'none',
@@ -1800,6 +1829,7 @@ export async function saveSurplusItemToFirestore(item: SurplusItem): Promise<voi
       pickupEnd: (item.pickupEnd || '22:30').slice(0, 32),
       pickupDate: item.pickupDate || 'today',
       isHalal: item.isHalal ?? true,
+      deliveryAvailable: item.deliveryAvailable !== false,
       co2SavedKg: item.co2SavedKg ?? 2.5,
       status: (item.stockRemaining || 0) > 0 ? 'active' : 'sold_out',
       createdAt: nowIso,
@@ -1938,10 +1968,7 @@ export async function saveTransactionLedgerToFirestore(
       0,
       Math.round(order.totalFils ?? aedToFils(order.totalAed ?? 0))
     );
-    const vatFils = Math.max(
-      0,
-      Math.round(order.vatFils ?? Math.round((totalCustomerPaidFils * 5) / 105))
-    );
+    const deliveryFeeFils = Math.max(0, Math.round(order.deliveryFeeFils ?? 0));
     const commissionRatePercent =
       typeof order.commissionPercentAtOrder === 'number' &&
       Number.isFinite(order.commissionPercentAtOrder)
@@ -1972,9 +1999,8 @@ export async function saveTransactionLedgerToFirestore(
       merchantName: (order.item.merchant.name || 'Flaster Partner').slice(0, 160),
       subtotalFils,
       serviceFeeFils,
-      deliveryFeeFils: 0,
+      deliveryFeeFils,
       pointsDiscountFils,
-      vatFils,
       totalCustomerPaidFils,
       commissionRatePercent,
       platformCommissionFils,
@@ -2048,7 +2074,6 @@ export function subscribeToTransactionLedger(
             serviceFeeFils: typeof data.serviceFeeFils === 'number' ? data.serviceFeeFils : 0,
             deliveryFeeFils: typeof data.deliveryFeeFils === 'number' ? data.deliveryFeeFils : 0,
             pointsDiscountFils: typeof data.pointsDiscountFils === 'number' ? data.pointsDiscountFils : 0,
-            vatFils: typeof data.vatFils === 'number' ? data.vatFils : 0,
             totalCustomerPaidFils:
               typeof data.totalCustomerPaidFils === 'number' ? data.totalCustomerPaidFils : 0,
             commissionRatePercent:

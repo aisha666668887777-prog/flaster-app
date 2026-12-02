@@ -3,11 +3,14 @@ import {
   verifyAuthToken,
   assignSuperAdminClaim,
   requireAdminAuth,
+  requireMerchantOrAdminAuth,
   createMerchantAccount,
   resetMerchantSecret,
+  changeMerchantPin,
   setMerchantAccountDisabled,
   deleteMerchantAccount,
   listMerchantAccountsPublic,
+  getMerchantAccountPublicById,
   authenticateMerchantLogin,
 } from './adminAuth.ts';
 import { registerMerchantPartner, removeMerchantPartner } from './financeService.ts';
@@ -34,11 +37,59 @@ export function resetAuthRateLimitsForTest(): void {
  */
 router.post('/merchant-login', async (req, res) => {
   try {
-    const { username, secretCode } = req.body || {};
+    const { username, secretCode, rememberDevice } = req.body || {};
     const result = await authenticateMerchantLogin(
       typeof username === 'string' ? username : '',
-      typeof secretCode === 'string' ? secretCode : ''
+      typeof secretCode === 'string' ? secretCode : '',
+      rememberDevice !== false
     );
+    return res.status(result.statusCode).json(result);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: msg });
+  }
+});
+
+/**
+ * Validates a saved 90-day merchant portal session token on app launch so restaurants stay signed in.
+ */
+router.get('/merchant-session', requireMerchantOrAdminAuth, (req, res) => {
+  const caller = (req as express.Request & {
+    caller?: { role: string; merchantId?: string; username?: string };
+  }).caller;
+  if (!caller?.merchantId) {
+    return res.status(401).json({ success: false, error: 'No active merchant session' });
+  }
+  const account = getMerchantAccountPublicById(caller.merchantId);
+  if (!account || account.disabled) {
+    return res.status(401).json({ success: false, error: 'Merchant account is disabled or unavailable' });
+  }
+  return res.status(200).json({
+    success: true,
+    merchant: account,
+  });
+});
+
+/**
+ * Allows an authenticated restaurant owner to change their own 6-digit PIN inside the portal.
+ */
+router.post('/merchant-change-pin', requireMerchantOrAdminAuth, async (req, res) => {
+  try {
+    const caller = (req as express.Request & {
+      caller?: { role: string; merchantId?: string };
+    }).caller;
+    if (caller?.role !== 'merchant' || !caller.merchantId) {
+      return res.status(403).json({
+        success: false,
+        error: 'هذا الإجراء مخصص لصاحب المطعم المسجل فقط.',
+      });
+    }
+    const { currentPin, newPin } = req.body || {};
+    const result = await changeMerchantPin({
+      merchantId: caller.merchantId,
+      currentPin: typeof currentPin === 'string' ? currentPin : '',
+      newPin: typeof newPin === 'string' ? newPin : '',
+    });
     return res.status(result.statusCode).json(result);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -73,17 +124,21 @@ router.post('/merchants/create', requireAdminAuth, async (req, res) => {
       neighborhood,
       neighborhoodAr,
     } = req.body || {};
+    const cleanNotificationEmail =
+      typeof notificationEmail === 'string' ? notificationEmail.trim().toLowerCase() : '';
+    if (!cleanNotificationEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanNotificationEmail)) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid restaurant alert email address is required when adding a restaurant.',
+      });
+    }
+
     const created = await createMerchantAccount({
       merchantId: typeof merchantId === 'string' ? merchantId : undefined,
       name: typeof name === 'string' && name.trim() ? name : String(nameAr || ''),
       nameAr: typeof nameAr === 'string' && nameAr.trim() ? nameAr : String(name || ''),
       phone: typeof phone === 'string' ? phone : '',
     });
-
-    const cleanNotificationEmail =
-      typeof notificationEmail === 'string' && notificationEmail.includes('@')
-        ? notificationEmail.trim().toLowerCase()
-        : undefined;
 
     const partner = registerMerchantPartner({
       id: created.account.merchantId,

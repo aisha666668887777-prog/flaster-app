@@ -31,13 +31,17 @@ import {
   BellRing,
   Mail,
   FileText,
-  Printer
+  Printer,
+  BarChart3,
+  Globe,
+  Tag
 } from 'lucide-react';
 import { 
   Order, 
   MerchantListing, 
   Language, 
-  DynamicRegion, 
+  DynamicRegion,
+  DynamicCategory,
   CustomerProfile, 
   MerchantPartner, 
   MerchantAccountPublicInfo,
@@ -49,6 +53,8 @@ import {
   MonthlyInvoiceRecord,
   MonthlyInvoiceStatus
 } from '../types';
+import { AdminCustomerInsightsPanel } from './AdminCustomerInsightsPanel';
+import { MapLocationPicker } from './MapLocationPicker';
 import { translations } from '../translations';
 import { useAuth } from '../context/AuthContext';
 import { isVerifiedFirebaseAdminUser } from '../firebase/auth';
@@ -66,11 +72,11 @@ import {
   MerchantSubscriptionTier,
   aedToFils, 
   filsToAed, 
-  calculateIncludedVatFils, 
   validateCommissionRate,
   resolveEffectiveMerchantCommission,
   formatSequentialInvoiceNumber
 } from '../config/platformConfig';
+import { checkForUpdatesManually } from '../pwa/registerPwaUpdates';
 import { 
   SocialFollowClaimRecord,
   saveMerchantPartnerToFirestore, 
@@ -100,6 +106,8 @@ interface AdminFoundersDashboardProps {
   onOpenReceipt: (order: Order) => void;
   onRefundOrder?: (orderId: string, reason: string) => void;
   regions?: DynamicRegion[];
+  categories?: DynamicCategory[];
+  onRefreshRegionsCategories?: () => void;
   commissionRate?: number;
   onCommissionRateChange?: (rate: number) => void;
   merchantPartners?: MerchantPartner[];
@@ -129,6 +137,9 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   onSwitchToMarketplace,
   onOpenReceipt,
   onRefundOrder,
+  regions: propRegions = [],
+  categories: propCategories = [],
+  onRefreshRegionsCategories,
   commissionRate: propCommissionRate = 15,
   onCommissionRateChange,
   merchantPartners: propMerchantPartners,
@@ -311,20 +322,105 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
   // Commission Audit Logs (who, when, oldValue, newValue)
   const [commissionLogs, setCommissionLogs] = useState<CommissionAuditLog[]>([]);
 
-  // Registered Users Ledger (Clean production slate — zero fake demo users)
-  const [registeredUsers, setRegisteredUsers] = useState<CustomerProfile[]>([]);
+  // Real Registered Users loaded from Firestore /users + /wallets via /api/analytics/users
+  const [registeredUsers, setRegisteredUsers] = useState<
+    Array<{
+      uid: string;
+      name: string;
+      email: string;
+      phone: string;
+      joinedAt: string;
+      ordersCount: number;
+      loyaltyPoints: number;
+      emailVerified: boolean;
+    }>
+  >([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersLoadError, setUsersLoadError] = useState<string | null>(null);
+  const [adjustPointsDraft, setAdjustPointsDraft] = useState<Record<string, { delta: string; reason: string }>>({});
+  const [adjustingUid, setAdjustingUid] = useState<string | null>(null);
+
+  // Per-merchant Notification Health from GET /api/push/merchant-health
+  const [merchantNotifHealth, setMerchantNotifHealth] = useState<
+    Record<
+      string,
+      {
+        pushDeviceCount: number;
+        hasFallbackEmail: boolean;
+        notificationsOff: boolean;
+      }
+    >
+  >({});
+
+  // Regions & Categories live management state
+  const [adminRegions, setAdminRegions] = useState<DynamicRegion[]>(propRegions);
+  const [adminCategories, setAdminCategories] = useState<DynamicCategory[]>(propCategories);
+  const [newRegionNameEn, setNewRegionNameEn] = useState('');
+  const [newRegionNameAr, setNewRegionNameAr] = useState('');
+  const [newCategoryNameEn, setNewCategoryNameEn] = useState('');
+  const [newCategoryNameAr, setNewCategoryNameAr] = useState('');
+  const [metaSaveMessage, setMetaSaveMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAdminRegions(propRegions);
+  }, [propRegions]);
+
+  useEffect(() => {
+    setAdminCategories(propCategories);
+  }, [propCategories]);
+
   const [socialFollowClaims, setSocialFollowClaims] = useState<SocialFollowClaimRecord[]>([]);
   const [revokingClaimId, setRevokingClaimId] = useState<string | null>(null);
 
   // Admin Config State
-  const [loyaltyRate, setLoyaltyRate] = useState(100);
-  const [welcomeBonus, setWelcomeBonus] = useState(500);
+  const [loyaltyRate, setLoyaltyRate] = useState(platformSettings.pointsPerAed ?? 100);
+  const [welcomeBonus, setWelcomeBonus] = useState(platformSettings.welcomeBonusPoints ?? 500);
   const [commissionRate, setCommissionRate] = useState(propCommissionRate);
-  const [trnInput, setTrnInput] = useState(platformSettings.trn || '');
   const [businessNameEnInput, setBusinessNameEnInput] = useState(platformSettings.businessNameEn || DEFAULT_PLATFORM_SETTINGS.businessNameEn);
   const [businessNameArInput, setBusinessNameArInput] = useState(platformSettings.businessNameAr || DEFAULT_PLATFORM_SETTINGS.businessNameAr);
   const [supportPhoneInput, setSupportPhoneInput] = useState(platformSettings.supportPhoneE164 || DEFAULT_PLATFORM_SETTINGS.supportPhoneE164);
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
+  const [checkingVersion, setCheckingVersion] = useState(false);
+  const [versionCheckMsg, setVersionCheckMsg] = useState<string | null>(null);
+
+  const handleAdminCheckForUpdates = async () => {
+    if (checkingVersion) return;
+    setCheckingVersion(true);
+    setVersionCheckMsg(isArabic ? 'جارٍ التحقق من التحديثات...' : 'Checking for updates...');
+    try {
+      const result = await checkForUpdatesManually();
+      if (result.status === 'update_found') {
+        setVersionCheckMsg(
+          isArabic
+            ? `يتوفر تحديث جديد (v${result.version}) — جارٍ التطبيق...`
+            : `Update available (v${result.version}) — ready to reload`
+        );
+      } else if (result.status === 'offline') {
+        setVersionCheckMsg(isArabic ? 'أنت غير متصل بالإنترنت حالياً' : 'Offline — check again when online');
+      } else {
+        setVersionCheckMsg(
+          isArabic
+            ? `أنت على أحدث إصدار (v${APP_VERSION}) ✓`
+            : `Up to date (v${APP_VERSION}) ✓`
+        );
+      }
+    } finally {
+      setCheckingVersion(false);
+      setTimeout(() => setVersionCheckMsg(null), 5000);
+    }
+  };
+
+  useEffect(() => {
+    if (typeof platformSettings.welcomeBonusPoints === 'number') {
+      setWelcomeBonus(platformSettings.welcomeBonusPoints);
+    }
+    if (typeof platformSettings.pointsPerAed === 'number') {
+      setLoyaltyRate(platformSettings.pointsPerAed);
+    }
+  }, [
+    platformSettings.welcomeBonusPoints,
+    platformSettings.pointsPerAed,
+  ]);
 
   // Dynamic Subscription Plans (Normal / Pro / Max) loaded strictly from Firestore DB — zero hardcoded business prices
   const [planInputs, setPlanInputs] = useState<
@@ -386,17 +482,44 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     (async () => {
       try {
         const headers = await getAuthHeaders();
-        const [logsRes, merchantsRes, opsRes, pushLogsRes] = await Promise.all([
+        const [logsRes, merchantsRes, opsRes, pushLogsRes, usersRes, healthRes] = await Promise.all([
           fetch('/api/finance/commissions/logs', { headers }),
           fetch('/api/auth/merchants', { headers }),
           fetch('/api/auth/ops-status', { headers }),
           fetch('/api/push/logs', { headers }),
+          fetch('/api/analytics/users', { headers }),
+          fetch('/api/push/merchant-health', { headers }),
         ]);
         if (!active) return;
         if (logsRes.ok) {
           const data = await logsRes.json();
           if (data.success && Array.isArray(data.logs)) {
             setCommissionLogs(data.logs);
+          }
+        }
+        if (usersRes.ok) {
+          const data = await usersRes.json();
+          if (data.success && Array.isArray(data.users)) {
+            setRegisteredUsers(data.users);
+          }
+        }
+        if (healthRes.ok) {
+          const data = await healthRes.json();
+          if (data.success && Array.isArray(data.merchants)) {
+            const map: Record<
+              string,
+              { pushDeviceCount: number; hasFallbackEmail: boolean; notificationsOff: boolean }
+            > = {};
+            for (const m of data.merchants) {
+              if (m?.merchantId) {
+                map[m.merchantId] = {
+                  pushDeviceCount: Number(m.pushDeviceCount || 0),
+                  hasFallbackEmail: Boolean(m.hasFallbackEmail),
+                  notificationsOff: Boolean(m.notificationsOff),
+                };
+              }
+            }
+            setMerchantNotifHealth(map);
           }
         }
         if (opsRes.ok) {
@@ -476,7 +599,10 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setNotifLogsLoading(true);
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch('/api/push/logs', { headers });
+      const [res, healthRes] = await Promise.all([
+        fetch('/api/push/logs', { headers }),
+        fetch('/api/push/merchant-health', { headers }),
+      ]);
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
@@ -490,10 +616,112 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           });
         }
       }
+      if (healthRes.ok) {
+        const hData = await healthRes.json();
+        if (hData.success && Array.isArray(hData.merchants)) {
+          const map: Record<
+            string,
+            { pushDeviceCount: number; hasFallbackEmail: boolean; notificationsOff: boolean }
+          > = {};
+          for (const m of hData.merchants) {
+            if (m?.merchantId) {
+              map[m.merchantId] = {
+                pushDeviceCount: Number(m.pushDeviceCount || 0),
+                hasFallbackEmail: Boolean(m.hasFallbackEmail),
+                notificationsOff: Boolean(m.notificationsOff),
+              };
+            }
+          }
+          setMerchantNotifHealth(map);
+        }
+      }
     } catch {
       // ignore transient network errors
     } finally {
       setNotifLogsLoading(false);
+    }
+  };
+
+  const handleRefreshRealUsers = async () => {
+    setUsersLoading(true);
+    setUsersLoadError(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/analytics/users', { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setUsersLoadError(
+          data.error ||
+            (isArabic ? 'تعذر تحميل قائمة العملاء من Firestore.' : 'Failed to load users from Firestore.')
+        );
+        return;
+      }
+      if (Array.isArray(data.users)) {
+        setRegisteredUsers(data.users);
+      }
+    } catch {
+      setUsersLoadError(isArabic ? 'خطأ في الاتصال بالخادم.' : 'Network error loading users.');
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
+  const handleCreateRegion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRegionNameEn.trim() && !newRegionNameAr.trim()) return;
+    setMetaSaveMessage(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/regions', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: newRegionNameEn.trim() || newRegionNameAr.trim(),
+          nameAr: newRegionNameAr.trim() || newRegionNameEn.trim(),
+          emirate: 'Ras Al Khaimah',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.region) {
+        setAdminRegions((prev) => [...prev, data.region]);
+        setNewRegionNameEn('');
+        setNewRegionNameAr('');
+        setMetaSaveMessage(isArabic ? '✓ تمت إضافة المنطقة بنجاح.' : '✓ Region added.');
+        onRefreshRegionsCategories?.();
+      } else {
+        setMetaSaveMessage(data.error || (isArabic ? 'تعذر إضافة المنطقة.' : 'Could not add region.'));
+      }
+    } catch {
+      setMetaSaveMessage(isArabic ? 'خطأ في الاتصال.' : 'Connection error.');
+    }
+  };
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCategoryNameEn.trim() && !newCategoryNameAr.trim()) return;
+    setMetaSaveMessage(null);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch('/api/categories', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: newCategoryNameEn.trim() || newCategoryNameAr.trim(),
+          nameAr: newCategoryNameAr.trim() || newCategoryNameEn.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.category) {
+        setAdminCategories((prev) => [...prev, data.category]);
+        setNewCategoryNameEn('');
+        setNewCategoryNameAr('');
+        setMetaSaveMessage(isArabic ? '✓ تمت إضافة التصنيف بنجاح.' : '✓ Category added.');
+        onRefreshRegionsCategories?.();
+      } else {
+        setMetaSaveMessage(data.error || (isArabic ? 'تعذر إضافة التصنيف.' : 'Could not add category.'));
+      }
+    } catch {
+      setMetaSaveMessage(isArabic ? 'خطأ في الاتصال.' : 'Connection error.');
     }
   };
 
@@ -1085,9 +1313,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           invoiceKey,
           commissionRatePercent: effectiveRate,
           finalAmountDueFils,
-          vatNote: isArabic
-            ? 'الأسعار تشمل ضريبة القيمة المضافة 5% في الإمارات'
-            : 'UAE 5% VAT included in listed prices',
           savedInvoice,
         };
       })
@@ -1143,7 +1368,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       grossCommissionFils: row.grossCommissionFils,
       pointsDiscountFils: row.pointsDiscountFils,
       netAmountDueFils: row.finalAmountDueFils,
-      vatNote: 'UAE 5% VAT included in listed prices',
       status: draft.status,
       invoicedAt:
         draft.status === 'invoiced' || draft.status === 'paid'
@@ -1184,12 +1408,11 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       'Month',
       'Restaurant Name',
       'Completed Orders',
-      'Total Sales (AED)',
+      'Total Food Sales (AED)',
       'Commission Rate (%)',
       'Gross Commission (AED)',
       'Points Discount (Fils)',
       'Points Discount (AED)',
-      'VAT Note',
       'Final Amount Due to Flaster (AED)',
       'Invoice Status',
       'Status Date',
@@ -1206,7 +1429,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
         filsToAed(row.grossCommissionFils).toFixed(2),
         row.pointsDiscountFils,
         filsToAed(row.pointsDiscountFils).toFixed(2),
-        'UAE 5% VAT included in listed prices',
         filsToAed(row.finalAmountDueFils).toFixed(2),
         draft.status,
         draft.status === 'pending' ? '' : draft.date,
@@ -1226,24 +1448,23 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  // Export Orders CSV for Accounting with robust Blob & UTF-8 BOM formatting (includes pointsDiscountFils)
+  // Export Orders CSV for Accounting with robust Blob & UTF-8 BOM formatting
   const handleExportAccountingCSV = () => {
     const headers = [
-      'Sequential Invoice No',
-      '6-Digit Pickup Code',
+      'Sequential Receipt No',
+      '6-Digit Order Code',
       'Created At (ISO)',
       'Customer Name',
       'Customer Phone',
       'Merchant',
       'Item',
       'Quantity',
+      'Fulfillment',
       'Payment Method',
-      'Completed Sales (Fils)',
-      'Completed Sales (AED)',
+      'Completed Food Sales (Fils)',
+      'Completed Food Sales (AED)',
       'Points Discount (Fils)',
       'Points Discount (AED)',
-      'Included 5% VAT (Fils)',
-      'Included 5% VAT (AED)',
       'Commission Rate (%)',
       'Gross Commission (AED)',
       'Net Commission Due to Flaster (AED)',
@@ -1252,7 +1473,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     const rows = orders.map((o, idx) => {
       const salesFils = getOrderSalesFils(o);
       const ptsFils = getOrderPointsDiscountFils(o);
-      const vatFils = o.vatFils ?? calculateIncludedVatFils(salesFils);
       const rate = getOrderCommissionRate(o);
       const commAed = getOrderCommissionAmount(o);
       const netDueAed = isCompletedOrder(o) ? filsToAed(getOrderNetCommissionDueFils(o)) : 0;
@@ -1268,13 +1488,12 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
         `"${o.item.merchant.name.replace(/"/g, '""')}"`,
         `"${o.item.title.en.replace(/"/g, '""')}"`,
         o.quantity,
+        `"${o.fulfillmentType === 'delivery' ? 'Restaurant Delivery' : 'Pickup'}"`,
         `"Pay at Restaurant"`,
         salesFils,
         filsToAed(salesFils).toFixed(2),
         ptsFils,
         filsToAed(ptsFils).toFixed(2),
-        vatFils,
-        filsToAed(vatFils).toFixed(2),
         rate,
         isCompletedOrder(o) ? commAed.toFixed(2) : '0.00',
         netDueAed.toFixed(2),
@@ -1360,9 +1579,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const [showAddUserForm, setShowAddUserForm] = useState(false);
-  const [newUserName, setNewUserName] = useState('');
-  const [newUserPhone, setNewUserPhone] = useState('+971 50 ');
+  // Preset location handler below
 
   // Quick Preset Location Handler for Ras Al Khaimah
   const handleApplyPresetLocation = (nameAr: string, lat: number, lng: number) => {
@@ -1425,6 +1642,14 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
       ? newStorePhone.trim()
       : '+971 50 000 0000';
     const cleanNotificationEmail = newStoreNotificationEmail.trim().toLowerCase();
+    if (!cleanNotificationEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanNotificationEmail)) {
+      setCommissionError(
+        isArabic
+          ? 'يرجى إدخال بريد إلكتروني صحيح لتنبيهات الطلبات للمطعم (حقل إجباري).'
+          : 'Please enter a valid restaurant alert email address (required).'
+      );
+      return;
+    }
 
     try {
       const headers = await getAuthHeaders();
@@ -1436,7 +1661,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           name: enName,
           nameAr: arName,
           phone: sanitizedPhone,
-          notificationEmail: cleanNotificationEmail || undefined,
+          notificationEmail: cleanNotificationEmail,
           category: newStoreCategory,
           neighborhood: newStoreZone,
           neighborhoodAr: newStoreZone,
@@ -1568,15 +1793,15 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setShowAddStoreForm(false);
     setStoreToast(
       isArabic
-        ? `✓ تم إنشاء حساب المطعم "${arName}" وتوليد اسم المستخدم والرمز السري المكون من 8 أرقام بنجاح!`
-        : `✓ Created account for "${enName}" with unique username and one-time 8-digit secret code!`
+        ? `✓ تم إنشاء حساب المطعم "${arName}" وتوليد اسم المستخدم والرمز السري المكون من 6 أرقام بنجاح!`
+        : `✓ Created account for "${enName}" with unique username and one-time 6-digit PIN!`
     );
     setTimeout(() => setStoreToast(null), 5000);
   };
 
   const handleResetMerchantSecret = async (merchantId: string, storeNameAr: string) => {
     setBusyMerchantActionId(merchantId);
-    let newSecretCode = Math.floor(10000000 + Math.random() * 90000000).toString();
+    let newSecretCode = Math.floor(100000 + Math.random() * 900000).toString();
     let username = merchantId.replace(/^merchant-/, '');
     let disabledState = false;
 
@@ -1705,47 +1930,57 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
     setTimeout(() => setStoreToast(null), 5000);
   };
 
-  const handleGrantBonus = (userId: string, delta: number = 100) => {
-    let targetName = '';
-    setRegisteredUsers((prev) =>
-      prev.map((u) => {
-        if (u.id === userId) {
-          targetName = u.name;
-          return { ...u, loyaltyPoints: Math.max(0, u.loyaltyPoints + delta) };
-        }
-        return u;
-      })
-    );
-    setUserToast(
-      isArabic
-        ? `✓ تم تحديث رصيد نقاط العميل "${targetName}" (${delta > 0 ? `+${delta}` : delta} نقطة)`
-        : `✓ Updated points for "${targetName}" (${delta > 0 ? `+${delta}` : delta} pts)`
-    );
-    setTimeout(() => setUserToast(null), 3000);
-  };
-
-  const handleAddCustomerUser = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newUserName.trim()) return;
-    const newCust: CustomerProfile = {
-      id: `cust-${Date.now()}`,
-      name: newUserName.trim(),
-      phone: newUserPhone.trim() || '+971 50 000 0000',
-      email: 'customer@flaster.ae',
-      savedAddresses: [],
-      loyaltyPoints: welcomeBonus,
-      joinedAt: new Date().toISOString().slice(0, 10),
-    };
-    setRegisteredUsers((prev) => [newCust, ...prev]);
-    setNewUserName('');
-    setNewUserPhone('+971 50 ');
-    setShowAddUserForm(false);
-    setUserToast(
-      isArabic
-        ? `✓ تمت إضافة العميل "${newCust.name}" ومنحه ${welcomeBonus} نقطة ترحيبية!`
-        : `✓ Added customer "${newCust.name}" with ${welcomeBonus} welcome points!`
-    );
-    setTimeout(() => setUserToast(null), 3500);
+  const handleAdjustRealUserPoints = async (
+    uid: string,
+    targetName: string,
+    delta: number,
+    reason: string
+  ) => {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    setAdjustingUid(uid);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/analytics/users/${encodeURIComponent(uid)}/adjust-points`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          deltaPoints: Math.round(delta),
+          reason: reason.trim() || (delta > 0 ? 'Admin bonus points' : 'Admin points adjustment'),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setUserToast(
+          data.error ||
+            (isArabic ? 'تعذر حفظ تعديل النقاط في Firestore.' : 'Failed to save points adjustment in Firestore.')
+        );
+        setTimeout(() => setUserToast(null), 4500);
+        return;
+      }
+      const nextPoints = typeof data.newPoints === 'number' ? data.newPoints : undefined;
+      setRegisteredUsers((prev) =>
+        prev.map((u) =>
+          u.uid === uid
+            ? {
+                ...u,
+                loyaltyPoints: nextPoints !== undefined ? nextPoints : Math.max(0, u.loyaltyPoints + delta),
+              }
+            : u
+        )
+      );
+      setAdjustPointsDraft((prev) => ({ ...prev, [uid]: { delta: '', reason: '' } }));
+      setUserToast(
+        isArabic
+          ? `✓ تم حفظ تعديل نقاط "${targetName}" في Firestore (${delta > 0 ? `+${delta}` : delta} نقطة)`
+          : `✓ Saved points adjustment for "${targetName}" in Firestore (${delta > 0 ? `+${delta}` : delta} pts)`
+      );
+      setTimeout(() => setUserToast(null), 3500);
+    } catch {
+      setUserToast(isArabic ? 'خطأ في الاتصال بالخادم.' : 'Network error updating points.');
+      setTimeout(() => setUserToast(null), 3500);
+    } finally {
+      setAdjustingUid(null);
+    }
   };
 
   const buildValidatedSubscriptionPlans = (): {
@@ -1888,7 +2123,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
 
     const updatedSettings: PlatformSettings = {
       ...platformSettings,
-      trn: trnInput.trim(),
+      welcomeBonusPoints: Math.max(0, Math.min(5000, Math.round(welcomeBonus))),
+      pointsPerAed: Math.max(10, Math.min(1000, Math.round(loyaltyRate))),
       businessName: (businessNameEnInput || '').trim() || DEFAULT_PLATFORM_SETTINGS.businessName,
       businessNameEn: (businessNameEnInput || '').trim() || DEFAULT_PLATFORM_SETTINGS.businessNameEn,
       businessNameAr: (businessNameArInput || '').trim() || DEFAULT_PLATFORM_SETTINGS.businessNameAr,
@@ -2167,7 +2403,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
           { id: 'invoices', label: isArabic ? 'تقرير الفواتير الشهرية' : 'Monthly Invoice Report', icon: FileText, count: monthlyInvoiceRows.length },
           { id: 'merchants', label: isArabic ? 'المطاعم والمتاجر الشريكة' : 'Partner Merchants', icon: Store, count: partnerStores.length },
           { id: 'users', label: isArabic ? 'المستخدمين ومحفظة النقاط' : 'Users & Loyalty Wallet', icon: Users, count: registeredUsers.length },
-          { id: 'crm', label: isArabic ? 'تحليلات وسلوك العملاء (CRM)' : 'CRM & Behavior Analytics', icon: Users, count: 5 },
+          { id: 'crm', label: isArabic ? 'تحليلات العملاء' : 'Customer Insights', icon: BarChart3 },
           { id: 'settings', label: isArabic ? 'إعدادات المنصة والعمولات' : 'Platform Settings', icon: Settings }
         ].map((tab) => {
           const Icon = tab.icon;
@@ -2460,7 +2696,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     <th className="px-3.5 py-3 text-end">{isArabic ? 'النسبة' : 'Rate'}</th>
                     <th className="px-3.5 py-3 text-end">{isArabic ? 'العمولة' : 'Commission'}</th>
                     <th className="px-3.5 py-3 text-end">{isArabic ? 'تسوية النقاط' : 'Points Adj.'}</th>
-                    <th className="px-3.5 py-3">{isArabic ? 'ملاحظة الضريبة' : 'VAT Note'}</th>
                     <th className="px-3.5 py-3 text-end">{isArabic ? 'المبلغ المستحق لفلاستر' : 'Final Due to Flaster'}</th>
                     <th className="px-3.5 py-3">{isArabic ? 'الحالة / التاريخ / ملاحظة' : 'Status / Date / Note'}</th>
                   </tr>
@@ -2468,7 +2703,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 <tbody className="divide-y divide-[#EAE4DC] font-metric">
                   {monthlyInvoiceRows.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-10 text-center text-[#78716C] font-sans">
+                      <td colSpan={8} className="px-4 py-10 text-center text-[#78716C] font-sans">
                         {isArabic
                           ? `لا توجد طلبات مكتملة في شهر ${selectedInvoiceMonth}.`
                           : `No completed orders recorded for ${selectedInvoiceMonth}.`}
@@ -2503,9 +2738,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                             {row.pointsDiscountFils > 0
                               ? `-${filsToAed(row.pointsDiscountFils).toFixed(2)} AED`
                               : '0.00 AED'}
-                          </td>
-                          <td className="px-3.5 py-3 font-sans text-[10.5px] text-[#78716C] max-w-[160px]">
-                            {row.vatNote}
                           </td>
                           <td className="px-3.5 py-3 text-end font-extrabold">
                             {finalAed >= 0 ? (
@@ -2602,11 +2834,6 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                       {isArabic
                         ? `الفترة: ${selectedInvoiceMonth} • يشمل الطلبات المكتملة فقط (الدفع عند المطعم)`
                         : `Period: ${selectedInvoiceMonth} • Completed Orders Only (Pay at Restaurant)`}
-                    </p>
-                    <p className="text-[11px] text-[#78716C]">
-                      {isArabic
-                        ? 'ملاحظة ضريبة القيمة المضافة: جميع أسعار الوجبات المعروضة تشمل ضريبة القيمة المضافة 5% في دولة الإمارات.'
-                        : 'VAT Note: UAE 5% VAT is included in all listed meal prices.'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 print:hidden">
@@ -2723,8 +2950,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     <KeyRound className="w-3 h-3" />
                     <span>
                       {isArabic
-                        ? 'تنبيه أمني هام: يظهر هذا الرمز السري مرة واحدة فقط!'
-                        : 'Security Notice: This 8-digit secret code is shown ONCE only!'}
+                        ? 'تنبيه أمني هام: يظهر هذا الرمز السري (6 أرقام) مرة واحدة فقط!'
+                        : 'Security Notice: This 6-digit PIN is shown ONCE only!'}
                     </span>
                   </span>
                   <h4 className="font-headline font-extrabold text-base text-[#1C1917]">
@@ -2734,12 +2961,12 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         : `Login Credentials for "${oneTimeCredentialNotice.nameAr}"`
                       : isArabic
                         ? `الرمز السري الجديد لمطعم "${oneTimeCredentialNotice.nameAr}"`
-                        : `New Secret Code for "${oneTimeCredentialNotice.nameAr}"`}
+                        : `New PIN for "${oneTimeCredentialNotice.nameAr}"`}
                   </h4>
                   <p className="text-[#57534E]">
                     {isArabic
-                      ? 'تم تشفير الرمز بخوارزمية scrypt مع salt خاص بالمطعم في الخادم، ولن يُعرض كنص مرة أخرى أبداً. انسخه الآن وأرسله لإدارة المطعم.'
-                      : 'The secret code has been hashed with scrypt + unique salt on the server and will never be displayed in plaintext again.'}
+                      ? 'تم تشفير الرمز بخوارزمية scrypt مع salt خاص بالمطعم في الخادم، ولن يُعرض كنص مرة أخرى أبداً. انسخه الآن وأرسله لإدارة المطعم (يمكن للمطعم تغييره لاحقاً من الإعدادات).'
+                      : 'The PIN has been hashed with scrypt + unique salt on the server and will never be shown in plaintext again. Copy and share it with the restaurant (they can change it anytime in Settings).'}
                   </p>
                 </div>
                 <button
@@ -2770,7 +2997,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 </div>
                 <div>
                   <span className="text-[10px] text-stone-500 block font-sans">
-                    {isArabic ? 'الرمز السري العشوائي (8 أرقام):' : '8-Digit Secret Code:'}
+                    {isArabic ? 'الرمز السري (6 أرقام):' : '6-Digit PIN:'}
                   </span>
                   <strong
                     className="text-base text-[#DC2626] font-black tracking-widest select-all"
@@ -2785,7 +3012,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const text = `بيانات دخول بوابة المطاعم (فلاستر Flaster) - ${oneTimeCredentialNotice.nameAr}\nاسم المستخدم: ${oneTimeCredentialNotice.username}\nالرمز السري (8 أرقام): ${oneTimeCredentialNotice.secretCode}`;
+                    const text = `بيانات دخول بوابة المطاعم (فلاستر Flaster) - ${oneTimeCredentialNotice.nameAr}\nاسم المستخدم: ${oneTimeCredentialNotice.username}\nالرمز السري (6 أرقام): ${oneTimeCredentialNotice.secretCode}`;
                     void navigator.clipboard?.writeText(text);
                     setCopiedCredential(true);
                   }}
@@ -2816,8 +3043,8 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 </h3>
                 <p className="text-xs text-[#78716C] mt-1">
                   {isArabic
-                    ? 'أضف مطعماً جديداً لتوليد اسم مستخدم فريد ورمز سري من 8 أرقام (يظهر مرة واحدة فقط)، أو أعد تعيين رمز المطعم أو أوقف حسابه في أي وقت.'
-                    : 'Add a restaurant to generate a unique username and one-time 8-digit secret code, reset its code, or suspend its account.'}
+                    ? 'أضف مطعماً جديداً لتوليد اسم مستخدم فريد ورمز سري من 6 أرقام (يظهر مرة واحدة فقط)، أو أعد تعيين رمز المطعم أو أوقف حسابه في أي وقت.'
+                    : 'Add a restaurant to generate a unique username and one-time 6-digit PIN, reset its code, or suspend its account.'}
                 </p>
               </div>
 
@@ -2901,12 +3128,12 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 <div className="flex items-center justify-between border-b border-[#EAE4DC] pb-2">
                   <h4 className="font-bold text-sm text-[#1C1917] flex items-center gap-2">
                     <Store className="w-4 h-4 text-[#DC2626]" />
-                    <span>{isArabic ? 'شاشة إضافة مطعم جديد (توليد اسم مستخدم فريد + رمز سري من 8 أرقام يظهر مرة واحدة):' : 'Add Restaurant & Generate One-Time 8-Digit Secret Code:'}</span>
+                    <span>{isArabic ? 'شاشة إضافة مطعم جديد (توليد اسم مستخدم فريد + رمز سري من 6 أرقام يظهر مرة واحدة):' : 'Add Restaurant & Generate One-Time 6-Digit PIN:'}</span>
                   </h4>
                   <button
                     type="button"
                     onClick={() => setShowAddStoreForm(false)}
-                    className="text-stone-500 hover:text-stone-900 font-bold cursor-pointer"
+                    className="text-stone-500 hover:text-stone-900 font-bold cursor-pointer min-w-[36px] min-h-[36px]"
                   >
                     ✕
                   </button>
@@ -2957,20 +3184,21 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                   </div>
                 </div>
 
-                {/* Restaurant Fallback Order Notification Email (Web Push + Email Backup) */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                {/* Restaurant Order Alert Email (REQUIRED) */}
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-300 space-y-1.5">
                   <label className="block font-bold text-slate-900">
                     {isArabic
-                      ? 'البريد الإلكتروني الاحتياطي لإشعارات الطلبات (يُرسل تلقائياً عند تعذر Web Push)'
-                      : 'Fallback Order Alert Email (automatically sent if Web Push is off or fails)'}
+                      ? 'البريد الإلكتروني لتنبيهات الطلبات (إجباري *) — يُرسل تلقائياً عند تعذر إشعارات المتصفح'
+                      : 'Restaurant Order Alert Email (Required *) — automatically sent if Web Push is off or fails'}
                   </label>
                   <input
                     type="email"
+                    required
                     dir="ltr"
                     placeholder="orders@restaurant.ae"
                     value={newStoreNotificationEmail}
                     onChange={(e) => setNewStoreNotificationEmail(e.target.value)}
-                    className="w-full h-10 px-3 bg-white border border-slate-300 rounded-lg text-xs font-metric"
+                    className="w-full h-10 px-3 bg-white border border-amber-300 rounded-lg text-xs font-metric"
                   />
                 </div>
 
@@ -3019,20 +3247,24 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                   </div>
                 </div>
 
-                {/* Geographic & Map Coordinates Section */}
-                <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3 space-y-2.5">
+                {/* Interactive Map Pin Picker (Zero raw latitude/longitude inputs!) */}
+                <div className="bg-amber-50/70 border border-amber-200/80 rounded-xl p-3 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <span className="font-bold text-xs text-[#1C1917] flex items-center gap-1.5">
                       <MapPin className="w-4 h-4 text-[#DC2626]" />
-                      <span>{isArabic ? 'موقع المتجر الدقيق على الخريطة الحقيقية (رأس الخيمة)' : 'Real Map GPS Coordinates (Ras Al Khaimah)'}</span>
+                      <span>
+                        {isArabic
+                          ? 'حدّدي موقع المطعم بالنقر على الخريطة (بدون كتابة خطوط طول وعرض)'
+                          : 'Pick Restaurant Location on the Map (Tap or Drag Pin)'}
+                      </span>
                     </span>
                     <button
                       type="button"
                       onClick={handleCaptureCurrentGps}
-                      className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                      className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <NavIcon className="w-3 h-3 text-blue-600" />
-                      <span>{isArabic ? '📌 التقاط موقعي الحالي الآن (GPS)' : '📌 Capture My GPS Location'}</span>
+                      <span>{isArabic ? 'استخدام موقعي الحالي (GPS)' : 'Use My Current Location'}</span>
                     </button>
                   </div>
 
@@ -3052,7 +3284,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         key={loc.name}
                         type="button"
                         onClick={() => handleApplyPresetLocation(loc.name, loc.lat, loc.lng)}
-                        className={`px-2 py-0.5 rounded-md font-medium border transition-colors cursor-pointer ${
+                        className={`px-2 py-1 rounded-md font-medium border transition-colors cursor-pointer ${
                           newStoreZone === loc.name
                             ? 'bg-[#DC2626] text-white border-[#DC2626] font-bold'
                             : 'bg-white text-stone-700 border-stone-200 hover:border-amber-400'
@@ -3063,8 +3295,17 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                     ))}
                   </div>
 
-                  {/* Inputs for Neighborhood, Address, and Lat/Lng */}
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <MapLocationPicker
+                    lat={newStoreLat}
+                    lng={newStoreLng}
+                    lang={lang}
+                    onChange={(nextLat, nextLng) => {
+                      setNewStoreLat(nextLat);
+                      setNewStoreLng(nextLng);
+                    }}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-bold text-stone-700 mb-0.5">
                         {isArabic ? 'المنطقة' : 'Neighborhood'}
@@ -3074,7 +3315,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         value={newStoreZone}
                         onChange={(e) => setNewStoreZone(e.target.value)}
                         placeholder="الشريشة"
-                        className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
+                        className="w-full h-9 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
                       />
                     </div>
                     <div>
@@ -3086,39 +3327,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         value={newStoreAddressAr}
                         onChange={(e) => setNewStoreAddressAr(e.target.value)}
                         placeholder="شارع الشريشة الرئيسي"
-                        className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-stone-700 mb-0.5">
-                        {isArabic ? 'خط العرض (Latitude)' : 'Latitude'}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.0001"
-                        value={newStoreLat}
-                        onChange={(e) => setNewStoreLat(Number(e.target.value))}
-                        className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs font-metric"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-stone-700 mb-0.5 flex items-center justify-between">
-                        <span>{isArabic ? 'خط الطول (Longitude)' : 'Longitude'}</span>
-                        <a
-                          href={`https://www.google.com/maps?q=${newStoreLat},${newStoreLng}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-600 hover:underline text-[10px]"
-                        >
-                          {isArabic ? 'عرض بجوجل ↗' : 'Preview ↗'}
-                        </a>
-                      </label>
-                      <input
-                        type="number"
-                        step="0.0001"
-                        value={newStoreLng}
-                        onChange={(e) => setNewStoreLng(Number(e.target.value))}
-                        className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs font-metric"
+                        className="w-full h-9 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
                       />
                     </div>
                   </div>
@@ -3354,7 +3563,13 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                         </span>
                         <span>•</span>
                         <span className="text-[10px] font-bold text-[#57534E]">
-                          {isArabic ? 'استلام بالفرع' : 'Pickup Only'}
+                          {store.offersDelivery
+                            ? isArabic
+                              ? 'استلام + توصيل المطعم'
+                              : 'Pickup + Store Delivery'
+                            : isArabic
+                              ? 'استلام بالفرع'
+                              : 'Pickup Only'}
                         </span>
                       </div>
                     </div>
@@ -3476,31 +3691,47 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                   {(() => {
                     const draftEmail = emailDraftByMerchant[store.id] ?? store.notificationEmail ?? '';
                     const fb = emailMerchantFeedback[store.id];
-                    const subCount = store.pushSubscriptionCount || 0;
-                    const pushOn = Boolean(store.pushEnabled || subCount > 0);
+                    const health = merchantNotifHealth[store.id];
+                    const subCount = health?.pushDeviceCount ?? store.pushSubscriptionCount ?? 0;
+                    const hasEmail = Boolean(health?.hasFallbackEmail || store.notificationEmail);
+                    const pushOn = subCount > 0;
+                    const notificationsOff = health ? health.notificationsOff : !pushOn && !hasEmail;
                     return (
-                      <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-[11px]">
-                        <div className="flex items-center justify-between gap-2">
+                      <div className={`p-2.5 rounded-xl border space-y-2 text-[11px] ${notificationsOff ? 'bg-red-50/70 border-red-300' : 'bg-slate-50 border-slate-200'}`}>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                            <BellRing className="w-3.5 h-3.5 text-[#9E1B28]" />
+                            <BellRing className={`w-3.5 h-3.5 ${notificationsOff ? 'text-red-600' : 'text-[#9E1B28]'}`} />
                             <span>{isArabic ? 'إشعارات الطلبات (Web Push)' : 'Web Push Order Alerts'}</span>
                           </span>
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              pushOn
-                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                : 'bg-amber-100 text-amber-800 border border-amber-300'
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                              notificationsOff
+                                ? 'bg-red-600 text-white'
+                                : pushOn
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-300'
                             }`}
                           >
-                            {pushOn
+                            {notificationsOff
                               ? isArabic
-                                ? `مفعّل ✓ (${subCount || 1} جهاز)`
-                                : `Enabled ✓ (${subCount || 1} device${subCount === 1 ? '' : 's'})`
-                              : isArabic
-                                ? 'غير مفعّل'
-                                : 'Not Enabled'}
+                                ? '⚠️ الإشعارات مغلقة (Notifications OFF)'
+                                : '⚠️ Notifications OFF'
+                              : pushOn
+                                ? isArabic
+                                  ? `مفعّل ✓ (${subCount} جهاز)`
+                                  : `Enabled ✓ (${subCount} device${subCount === 1 ? '' : 's'})`
+                                : isArabic
+                                  ? 'بريد احتياطي فقط'
+                                  : 'Email Fallback Only'}
                           </span>
                         </div>
+                        {notificationsOff && (
+                          <p className="text-[10.5px] font-bold text-red-800 leading-snug">
+                            {isArabic
+                              ? 'لا يوجد جهاز مفعّل لإشعارات Web Push ولا بريد احتياطي — قد لا ينتبه المطعم للطلبات الجديدة إلا عند فتح البوابة!'
+                              : 'No Web Push device AND no fallback email — this restaurant will miss new order alerts unless the portal is open!'}
+                          </p>
+                        )}
                         <div className="flex gap-1.5">
                           <input
                             type="email"
@@ -3818,108 +4049,129 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               <div>
                 <h3 className="font-headline font-bold text-sm text-[#1C1917] flex items-center gap-2">
                   <Users className="w-4 h-4 text-[#DC2626]" />
-                  <span>{isArabic ? 'سجل العملاء المسجلين وإدارة محفظة نقاط الولاء' : 'Registered Customers & Loyalty Wallet Management'}</span>
+                  <span>{isArabic ? 'سجل العملاء الحقيقيين (Firestore /users) وإدارة النقاط' : 'Real Registered Customers (Firestore /users) & Loyalty Points'}</span>
                 </h3>
                 <p className="text-[11px] text-[#78716C] mt-0.5">
                   {isArabic
-                    ? 'يمكنكِ منح نقاط هدايا للعملاء، خصم النقاط، أو تسجيل عميل جديد يدوياً.'
-                    : 'Grant bonus points, deduct points, or register a new customer manually.'}
+                    ? 'بيانات العملاء الحقيقية من قاعدة البيانات مع حفظ أي تعديل للنقاط مباشرة في Firestore وسجل التدقيق.'
+                    : 'Live customer records from Firestore. Every points adjustment is saved permanently in Firestore + audit logs.'}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddUserForm(!showAddUserForm)}
-                  className="px-3.5 py-2 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isArabic ? 'إضافة عميل جديد +' : 'Add Customer +'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => void handleRefreshRealUsers()}
+                disabled={usersLoading}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white hover:bg-[#FAF7F2] border border-[#EAE4DC] text-[#1C1917] font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
+                <span>{isArabic ? 'تحديث القائمة' : 'Refresh Users'}</span>
+              </button>
             </div>
 
-            {showAddUserForm && (
-              <form
-                onSubmit={handleAddCustomerUser}
-                className="p-4 bg-[#FAF7F2] border-b border-amber-300 flex flex-wrap items-end gap-3 text-xs"
-              >
-                <div className="flex-1 min-w-[180px]">
-                  <label className="block font-bold text-[#1C1917] mb-1">
-                    {isArabic ? 'اسم العميل *' : 'Customer Name *'}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder={isArabic ? 'مثال: سارة الشحي' : 'e.g. Sara Al Shehhi'}
-                    value={newUserName}
-                    onChange={(e) => setNewUserName(e.target.value)}
-                    className="w-full h-9 px-3 bg-white border border-[#EAE4DC] rounded-lg text-xs"
-                  />
-                </div>
-                <div className="flex-1 min-w-[180px]">
-                  <label className="block font-bold text-[#1C1917] mb-1">
-                    {isArabic ? 'رقم الجوال' : 'Mobile Number'}
-                  </label>
-                  <input
-                    type="text"
-                    value={newUserPhone}
-                    onChange={(e) => setNewUserPhone(e.target.value)}
-                    className="w-full h-9 px-3 bg-white border border-[#EAE4DC] rounded-lg text-xs font-metric"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="h-9 px-4 rounded-lg bg-[#059669] hover:bg-[#047857] text-white font-bold text-xs cursor-pointer"
-                >
-                  {isArabic ? 'حفظ العميل ومنح 500 نقطة ✓' : 'Save Customer ✓'}
-                </button>
-              </form>
+            {usersLoadError && (
+              <div className="p-3 bg-red-50 border-b border-red-200 text-red-800 text-xs font-bold">
+                {usersLoadError}
+              </div>
             )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-start">
                 <thead className="bg-[#FAF7F2] border-b border-[#EAE4DC] text-[#78716C] font-bold uppercase text-[10px]">
                   <tr>
-                    <th className="px-4 py-3">{isArabic ? 'اسم العميل' : 'Name'}</th>
-                    <th className="px-4 py-3">{isArabic ? 'رقم الهاتف' : 'Phone'}</th>
-                    <th className="px-4 py-3 text-end">{isArabic ? 'رصيد النقاط' : 'Points Balance'}</th>
-                    <th className="px-4 py-3 text-end">{isArabic ? 'القيمة بالدرهم' : 'Value (AED)'}</th>
-                    <th className="px-4 py-3 text-center">{isArabic ? 'التحكم بالنقاط' : 'Manage Points'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'العميل' : 'Customer'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'البريد والهاتف' : 'Email & Phone'}</th>
+                    <th className="px-4 py-3">{isArabic ? 'تاريخ التسجيل' : 'Joined'}</th>
+                    <th className="px-4 py-3 text-center">{isArabic ? 'الطلبات' : 'Orders'}</th>
+                    <th className="px-4 py-3 text-end">{isArabic ? 'رصيد النقاط' : 'Points'}</th>
+                    <th className="px-4 py-3 text-center">{isArabic ? 'تعديل النقاط (محفوظ)' : 'Adjust Points (Saved)'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EAE4DC] font-metric">
-                  {registeredUsers.map((user) => (
-                    <tr key={user.id} className="hover:bg-[#FAF7F2] transition-colors">
-                      <td className="px-4 py-3 font-sans font-bold text-[#1C1917]">{user.name}</td>
-                      <td className="px-4 py-3 text-[#57534E]">{user.phone}</td>
-                      <td className="px-4 py-3 text-end font-bold text-amber-600">
-                        {user.loyaltyPoints} pts
-                      </td>
-                      <td className="px-4 py-3 text-end font-bold text-[#059669]">
-                        {(user.loyaltyPoints / 100).toFixed(2)} AED
-                      </td>
-                      <td className="px-4 py-3 text-center font-sans">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleGrantBonus(user.id, 100)}
-                            className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 border border-amber-300 text-amber-950 font-bold text-[10px] inline-flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
-                          >
-                            <Gift className="w-3 h-3 text-[#DC2626]" />
-                            <span>+100 {isArabic ? 'نقطة هدية' : 'pts'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleGrantBonus(user.id, -100)}
-                            disabled={user.loyaltyPoints < 100}
-                            className="px-2 py-1 rounded-lg bg-white hover:bg-red-50 border border-[#EAE4DC] text-[#78716C] hover:text-[#DC2626] disabled:opacity-40 font-bold text-[10px] cursor-pointer"
-                          >
-                            -100
-                          </button>
-                        </div>
+                  {registeredUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-[#78716C] font-sans">
+                        {usersLoading
+                          ? isArabic
+                            ? 'جارٍ تحميل بيانات العملاء من Firestore...'
+                            : 'Loading real customers from Firestore...'
+                          : isArabic
+                            ? 'لا يوجد عملاء مسجلون في Firestore بعد.'
+                            : 'No registered customers found in Firestore yet.'}
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    registeredUsers.map((user) => {
+                      const draft = adjustPointsDraft[user.uid] || { delta: '', reason: '' };
+                      const isBusy = adjustingUid === user.uid;
+                      return (
+                        <tr key={user.uid} className="hover:bg-[#FAF7F2] transition-colors align-top">
+                          <td className="px-4 py-3 font-sans">
+                            <div className="font-bold text-[#1C1917]">{user.name}</div>
+                            <div className="text-[10px] font-mono text-[#78716C]">{user.uid.slice(0, 12)}…</div>
+                          </td>
+                          <td className="px-4 py-3 text-[#57534E]">
+                            <div className="font-mono text-[11px]" dir="ltr">{user.email || '—'}</div>
+                            <div className="text-[11px]" dir="ltr">{user.phone || '—'}</div>
+                          </td>
+                          <td className="px-4 py-3 text-[#57534E] whitespace-nowrap">
+                            {user.joinedAt ? new Date(user.joinedAt).toLocaleDateString(isArabic ? 'ar-AE' : 'en-GB') : '—'}
+                          </td>
+                          <td className="px-4 py-3 text-center font-bold text-[#1C1917]">
+                            {user.ordersCount}
+                          </td>
+                          <td className="px-4 py-3 text-end">
+                            <div className="font-bold text-amber-600">{user.loyaltyPoints} pts</div>
+                            <div className="text-[10px] text-[#059669] font-bold">
+                              {(user.loyaltyPoints / 100).toFixed(2)} AED
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-sans min-w-[230px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <input
+                                type="number"
+                                placeholder="+50 / -50"
+                                value={draft.delta}
+                                onChange={(e) =>
+                                  setAdjustPointsDraft((prev) => ({
+                                    ...prev,
+                                    [user.uid]: { ...draft, delta: e.target.value },
+                                  }))
+                                }
+                                className="w-20 h-8 px-2 rounded-lg bg-white border border-[#EAE4DC] text-xs font-metric"
+                              />
+                              <input
+                                type="text"
+                                placeholder={isArabic ? 'السبب' : 'Reason'}
+                                value={draft.reason}
+                                onChange={(e) =>
+                                  setAdjustPointsDraft((prev) => ({
+                                    ...prev,
+                                    [user.uid]: { ...draft, reason: e.target.value },
+                                  }))
+                                }
+                                className="flex-1 min-w-[90px] h-8 px-2 rounded-lg bg-white border border-[#EAE4DC] text-xs"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy || !Number(draft.delta)}
+                                onClick={() =>
+                                  void handleAdjustRealUserPoints(
+                                    user.uid,
+                                    user.name,
+                                    Number(draft.delta),
+                                    draft.reason
+                                  )
+                                }
+                                className="h-8 px-2.5 rounded-lg bg-[#9E1B28] hover:bg-[#7F141F] text-white font-bold text-[11px] cursor-pointer disabled:opacity-40"
+                              >
+                                {isBusy ? '...' : isArabic ? 'حفظ' : 'Apply'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3927,206 +4179,10 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
         </div>
       )}
 
-      {/* TAB 5: CRM & Customer Behavior Analytics */}
-      {activeTab === 'crm' && (
-        <div className="space-y-6 animate-in fade-in">
-          {/* Header Banner & Privacy Notice */}
-          <div className="bg-gradient-to-r from-emerald-800 to-teal-900 rounded-2xl p-6 text-white shadow-md space-y-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-300 text-stone-950 flex items-center justify-center font-bold">
-                <Users className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-headline font-bold text-lg text-white">
-                  {isArabic ? 'نظام إدارة علاقات العملاء وتحليلات السلوك (CRM)' : 'Customer Behavior & CRM Analytics'}
-                </h3>
-                <p className="text-xs text-emerald-100">
-                  {isArabic
-                    ? 'مرتكز على الفهم الشامل للعميل، تتبع رحلة المستهلك، وتحويل البيانات إلى أصول تسويقية ذكية بقوانين حماية البيانات في الإمارات (PDPL).'
-                    : 'Consumer behavior tracking, lifecycle analysis, and compliance with UAE Data Protection Law.'}
-                </p>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-[11px] text-emerald-200 border-t border-emerald-700/60">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>{isArabic ? 'محمية ومشفرة 100% (تخزين سحابي آمن)' : '100% Encrypted & Secure'}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <DollarSign className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>{isArabic ? 'تكلفة التشغيل: مجانية بالكامل ($0/شهر)' : 'Cost: $0/month Free Tier'}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
-                <span>{isArabic ? 'مساحة تخزين سحابية ضئيلة (KB)' : 'Minimal cloud storage (KB)'}</span>
-              </div>
-            </div>
-          </div>
+      {/* TAB 5: Real Customer Insights Dashboard */}
+      {activeTab === 'crm' && <AdminCustomerInsightsPanel lang={lang} />}
 
-          {/* Behavior Metric Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            {/* 1. Purchased Today */}
-            <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#EAE4DC] shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#78716C]">{isArabic ? 'العملاء الذين اشتروا اليوم' : 'Purchased Today'}</span>
-                <span className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-xs">🛍️</span>
-              </div>
-              <div className="font-metric font-extrabold text-2xl text-[#1C1917]">
-                {orders.filter(o => o.status !== 'cancelled').length}
-              </div>
-              <p className="text-[10px] text-emerald-700 font-semibold">
-                {isArabic ? '✓ إتمام ناجح وعائدات فورية' : '✓ Completed conversions'}
-              </p>
-            </div>
-
-            {/* 2. Browsed Without Purchase */}
-            <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#EAE4DC] shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#78716C]">{isArabic ? 'زاروا ولم يشتروا' : 'Browsed / No Purchase'}</span>
-                <span className="w-8 h-8 rounded-lg bg-amber-100 text-amber-800 flex items-center justify-center font-bold text-xs">👀</span>
-              </div>
-              <div className="font-metric font-extrabold text-2xl text-[#1C1917]">18</div>
-              <p className="text-[10px] text-amber-800 font-semibold">
-                {isArabic ? '⚡ فرصة استهداف وعروض ترويجية' : '⚡ Retargeting opportunity'}
-              </p>
-            </div>
-
-            {/* 3. Viewed Items */}
-            <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#EAE4DC] shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#78716C]">{isArabic ? 'العملاء الذين شافوا المنتجات' : 'Viewed Products'}</span>
-                <span className="w-8 h-8 rounded-lg bg-blue-100 text-blue-800 flex items-center justify-center font-bold text-xs">📦</span>
-              </div>
-              <div className="font-metric font-extrabold text-2xl text-[#1C1917]">64</div>
-              <p className="text-[10px] text-blue-700 font-semibold">
-                {isArabic ? '👁️ تفاعل واهتمام عالي بالعروض' : '👁️ High catalog engagement'}
-              </p>
-            </div>
-
-            {/* 4. Wishlist Added */}
-            <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#EAE4DC] shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#78716C]">{isArabic ? 'أضافوا لقائمة الأمنيات' : 'Wishlist Added'}</span>
-                <span className="w-8 h-8 rounded-lg bg-rose-100 text-rose-800 flex items-center justify-center font-bold text-xs">❤️</span>
-              </div>
-              <div className="font-metric font-extrabold text-2xl text-[#1C1917]">12</div>
-              <p className="text-[10px] text-rose-700 font-semibold">
-                {isArabic ? '🎯 ولاء واهتمام جاهز للتحويل' : '🎯 High intent prospects'}
-              </p>
-            </div>
-
-            {/* 5. Time Spent Engagement */}
-            <div className="bg-[#FFFDF9] p-5 rounded-2xl border border-[#EAE4DC] shadow-xs space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#78716C]">{isArabic ? 'متوسط وقت التصفح' : 'Avg Time Spent'}</span>
-                <span className="w-8 h-8 rounded-lg bg-purple-100 text-purple-800 flex items-center justify-center font-bold text-xs">⏱️</span>
-              </div>
-              <div className="font-metric font-extrabold text-2xl text-[#1C1917]">4.8m</div>
-              <p className="text-[10px] text-purple-700 font-semibold">
-                {isArabic ? '📈 تفاعل ممتاز مع واجهة التطبيق' : '📈 Strong session duration'}
-              </p>
-            </div>
-          </div>
-
-          {/* Detailed Behavior Tables */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Active Buyers Table */}
-            <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <h4 className="font-headline font-bold text-sm text-[#1C1917] flex items-center gap-2">
-                  <ShoppingBag className="w-4 h-4 text-emerald-600" />
-                  <span>{isArabic ? 'سجل العملاء المشترين اليوم (التحويلات الناجحة)' : 'Today\'s Converting Customers'}</span>
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-metric text-xs font-extrabold">
-                  {orders.length} {isArabic ? 'عميل' : 'customers'}
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-right text-xs">
-                  <thead className="bg-[#FAF7F2] text-[#78716C] border-b border-[#EAE4DC]">
-                    <tr>
-                      <th className="p-3 font-bold">{isArabic ? 'العميل' : 'Customer'}</th>
-                      <th className="p-3 font-bold">{isArabic ? 'المتجر' : 'Merchant'}</th>
-                      <th className="p-3 font-bold">{isArabic ? 'المبلغ' : 'Amount'}</th>
-                      <th className="p-3 font-bold">{isArabic ? 'الحالة' : 'Status'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EAE4DC]">
-                    {orders.slice(0, 5).map((o) => (
-                      <tr key={o.id} className="hover:bg-amber-50/50">
-                        <td className="p-3 font-bold text-[#1C1917]">{o.customerName || 'عميل فلستر'}</td>
-                        <td className="p-3 text-[#57534E]">{o.item.merchant.name}</td>
-                        <td className="p-3 font-metric font-extrabold text-emerald-700">{o.totalAed} AED</td>
-                        <td className="p-3">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                            {isArabic ? 'مكتمل' : 'Completed'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                    {orders.length === 0 && (
-                      <tr>
-                        <td colSpan={4} className="p-6 text-center text-[#78716C]">
-                          {isArabic ? 'لا توجد طلبات مكتملة اليوم بعد' : 'No orders today yet'}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Browsed / No Purchase & Wishlist Table */}
-            <div className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-6 shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <h4 className="font-headline font-bold text-sm text-[#1C1917] flex items-center gap-2">
-                  <Users className="w-4 h-4 text-amber-600" />
-                  <span>{isArabic ? 'العملاء المهتمون (أضافوا للأمنيات / تصفحوا بدون شراء)' : 'Interested Prospects & Wishlist'}</span>
-                </h4>
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-metric text-xs font-extrabold">
-                  18 {isArabic ? 'مهتم' : 'prospects'}
-                </span>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-right text-xs">
-                  <thead className="bg-[#FAF7F2] text-[#78716C] border-b border-[#EAE4DC]">
-                    <tr>
-                      <th className="p-3 font-bold">{isArabic ? 'النشاط' : 'Activity'}</th>
-                      <th className="p-3 font-bold">{isArabic ? 'الاهتمام' : 'Interest'}</th>
-                      <th className="p-3 font-bold">{isArabic ? 'الوقت' : 'Time'}</th>
-                      <th className="p-3 font-bold">{isArabic ? 'إجراء مقترح' : 'Action'}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EAE4DC]">
-                    <tr className="hover:bg-amber-50/50">
-                      <td className="p-3 font-bold text-[#1C1917]">❤️ أضاف لقائمة الأمنيات</td>
-                      <td className="p-3 text-[#57534E]">وجبة مشاوي مشكلة طازجة</td>
-                      <td className="p-3 font-metric text-[#78716C]">منذ 15 دقيقة</td>
-                      <td className="p-3">
-                        <span className="text-[#DC2626] font-bold text-[11px] hover:underline cursor-pointer">
-                          {isArabic ? 'إرسال عرض ترويجي' : 'Send Offer'}
-                        </span>
-                      </td>
-                    </tr>
-                    <tr className="hover:bg-amber-50/50">
-                      <td className="p-3 font-bold text-[#1C1917]">👀 زار ولم يشترِ</td>
-                      <td className="p-3 text-[#57534E]">مخبز الشريشة الذهبي</td>
-                      <td className="p-3 font-metric text-[#78716C]">منذ ساعة</td>
-                      <td className="p-3">
-                        <span className="text-[#059669] font-bold text-[11px] hover:underline cursor-pointer">
-                          {isArabic ? 'دعوة ولاء' : 'Loyalty Invite'}
-                        </span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: Platform Configuration (Clean without TRN confusion) */}
+      {/* TAB 4: Platform Configuration */}
       {activeTab === 'settings' && (
         <form onSubmit={handleSaveConfig} className="bg-[#FFFDF9] rounded-2xl border border-[#EAE4DC] p-6 shadow-xs space-y-6 max-w-2xl text-xs animate-in fade-in">
           <div>
@@ -4241,6 +4297,37 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
               />
             </div>
 
+            {/* App Version & Manual PWA Update Check (Admin Only) */}
+            <div className="p-4 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <span className="font-bold text-[#1C1917] text-xs block">
+                    {isArabic ? 'إصدار التطبيق والتحديث التلقائي (PWA)' : 'App Version & PWA Update Check'}
+                  </span>
+                  <span className="text-[11px] text-[#78716C] font-metric">
+                    {isArabic ? `الإصدار الحالي: v${APP_VERSION}` : `Current version: v${APP_VERSION}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleAdminCheckForUpdates()}
+                  disabled={checkingVersion}
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white hover:bg-amber-50 border border-[#EAE4DC] text-xs font-bold text-[#1C1917] cursor-pointer transition-colors"
+                >
+                  {checkingVersion
+                    ? isArabic
+                      ? 'جارٍ التحقق...'
+                      : 'Checking...'
+                    : isArabic
+                      ? 'التحقق من التحديثات'
+                      : 'Check for updates'}
+                </button>
+              </div>
+              {versionCheckMsg && (
+                <p className="text-[11px] font-bold text-[#9E1B28]">{versionCheckMsg}</p>
+              )}
+            </div>
+
             {/* Platform commission rate (0 - 100%) */}
             <div className="p-4 bg-[#FAF7F2] rounded-xl border border-[#EAE4DC] space-y-2">
               <div className="flex items-center justify-between">
@@ -4258,6 +4345,95 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                 onChange={(e) => setCommissionRate(Math.max(0, Math.min(100, Number(e.target.value))))}
                 className="w-full h-10 px-3 bg-white border border-[#EAE4DC] rounded-lg text-xs font-metric"
               />
+            </div>
+
+            {/* Regions & Categories Live Management */}
+            <div className="p-4 rounded-xl border border-[#EAE4DC] bg-white space-y-4">
+              <h4 className="font-bold text-xs text-[#1C1917] flex items-center gap-1.5">
+                <Globe className="w-4 h-4 text-[#DC2626]" />
+                <span>{isArabic ? 'إدارة المناطق والتصنيفات (تظهر فوراً للعملاء)' : 'Manage Regions & Categories (Live for Customers)'}</span>
+              </h4>
+              {metaSaveMessage && (
+                <p className="text-[11px] font-bold text-emerald-700">{metaSaveMessage}</p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2 p-3 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC]">
+                  <div className="font-bold text-[11px] text-[#1C1917] flex items-center justify-between">
+                    <span>{isArabic ? 'المناطق' : 'Regions'}</span>
+                    <span className="text-[#78716C]">{adminRegions.length}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                    {adminRegions.map((r) => (
+                      <span key={r.id} className="px-2 py-0.5 rounded-md bg-white border border-[#EAE4DC] text-[10px] font-semibold">
+                        {isArabic ? r.nameAr : r.name}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="space-y-1.5 pt-1">
+                    <input
+                      type="text"
+                      placeholder={isArabic ? 'اسم المنطقة بالعربية' : 'Region name (Arabic)'}
+                      value={newRegionNameAr}
+                      onChange={(e) => setNewRegionNameAr(e.target.value)}
+                      className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder={isArabic ? 'اسم المنطقة بالإنجليزية' : 'Region name (English)'}
+                      value={newRegionNameEn}
+                      onChange={(e) => setNewRegionNameEn(e.target.value)}
+                      className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={(ev) => void handleCreateRegion(ev)}
+                      className="w-full h-9 rounded-lg bg-[#1C1917] hover:bg-stone-800 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      {isArabic ? '+ إضافة منطقة' : '+ Add Region'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 p-3 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC]">
+                  <div className="font-bold text-[11px] text-[#1C1917] flex items-center justify-between">
+                    <span className="flex items-center gap-1">
+                      <Tag className="w-3.5 h-3.5 text-[#DC2626]" />
+                      {isArabic ? 'التصنيفات' : 'Categories'}
+                    </span>
+                    <span className="text-[#78716C]">{adminCategories.length}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                    {adminCategories.map((c) => (
+                      <span key={c.id} className="px-2 py-0.5 rounded-md bg-white border border-[#EAE4DC] text-[10px] font-semibold">
+                        {isArabic ? c.nameAr : c.name}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="space-y-1.5 pt-1">
+                    <input
+                      type="text"
+                      placeholder={isArabic ? 'اسم التصنيف بالعربية' : 'Category name (Arabic)'}
+                      value={newCategoryNameAr}
+                      onChange={(e) => setNewCategoryNameAr(e.target.value)}
+                      className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder={isArabic ? 'اسم التصنيف بالإنجليزية' : 'Category name (English)'}
+                      value={newCategoryNameEn}
+                      onChange={(e) => setNewCategoryNameEn(e.target.value)}
+                      className="w-full h-8 px-2.5 bg-white border border-[#EAE4DC] rounded-lg text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={(ev) => void handleCreateCategory(ev)}
+                      className="w-full h-9 rounded-lg bg-[#1C1917] hover:bg-stone-800 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      {isArabic ? '+ إضافة تصنيف' : '+ Add Category'}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Pay-at-Restaurant Operation Mode Card */}
@@ -4453,7 +4629,7 @@ export const AdminFoundersDashboard: React.FC<AdminFoundersDashboardProps> = ({
                   {[
                     { key: 'VAPID_PUBLIC_KEY', ok: Boolean(pushConfigStatus?.vapidPublicKeyConfigured) },
                     { key: 'VAPID_PRIVATE_KEY', ok: Boolean(pushConfigStatus?.vapidPrivateKeyConfigured) },
-                    { key: 'RESEND_API_KEY / SMTP_HOST', ok: Boolean(pushConfigStatus?.emailConfigured) },
+                    { key: 'RESEND_API_KEY & EMAIL_FROM', ok: Boolean(pushConfigStatus?.emailConfigured) },
                   ].map((item) => (
                     <div
                       key={item.key}

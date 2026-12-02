@@ -18,6 +18,8 @@ import { doc, setDoc } from 'firebase/firestore';
 import { Language, CustomerProfile } from '../types';
 import { signInWithGoogle } from '../firebase/auth';
 import { auth, db } from '../firebase/config';
+import { fetchUserProfileFromFirestore } from '../firebase/db';
+import { trackAnalyticsEvent } from '../utils/analytics';
 
 export interface MagicLinkVerifiedPayload {
   email: string;
@@ -187,9 +189,24 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     try {
       const user = await signInWithGoogle();
       const nowIso = new Date().toISOString();
-      const existingPhone = user.phone || initialProfile?.phone || formatPhoneE164(phoneNumber);
+
+      // Load saved customer profile from Firestore first so returning users are never asked for their phone again
+      let savedDoc: Awaited<ReturnType<typeof fetchUserProfileFromFirestore>> = null;
+      if (user.uid) {
+        try {
+          savedDoc = await fetchUserProfileFromFirestore(user.uid);
+        } catch {
+          savedDoc = null;
+        }
+      }
+
+      const existingPhone =
+        savedDoc?.phone || user.phone || initialProfile?.phone || formatPhoneE164(phoneNumber);
       const displayName =
-        user.displayName || user.email?.split('@')[0] || (isArabic ? 'عميل فلاستر' : 'Flaster Customer');
+        savedDoc?.name ||
+        user.displayName ||
+        user.email?.split('@')[0] ||
+        (isArabic ? 'عميل فلاستر' : 'Flaster Customer');
 
       setVerifiedMethod('google');
       setVerifiedEmailAddress(user.email || '');
@@ -197,7 +214,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       setFullName(displayName);
       setVerifiedAtIso(nowIso);
 
-      // Phone number is required! If missing, ask the customer to enter it in the profile step
+      // Phone number is required ONLY on first-ever sign-in when missing from Firestore
       if (!existingPhone || !isPhoneValid(existingPhone)) {
         setIsLoading(false);
         setStep('profile');
@@ -206,12 +223,15 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
       const formattedPhone = formatPhoneE164(existingPhone);
       setNormalizedPhone(formattedPhone);
+      trackAnalyticsEvent('sign_in', { userId: user.uid || user.email || undefined });
       await completeAuth(0, {
         verifiedEmail: user.email || '',
         phone: formattedPhone,
         name: displayName,
         method: 'google',
         verifiedAt: nowIso,
+        existingAddresses: savedDoc?.savedAddresses,
+        existingJoinedAt: savedDoc?.createdAt,
       });
       setIsLoading(false);
     } catch (err: unknown) {
@@ -318,8 +338,10 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       setNormalizedPhone(finalPhone);
       setVerifiedAtIso(verifiedAt);
       setVerificationProof(typeof data.verificationProof === 'string' ? data.verificationProof : undefined);
+      trackAnalyticsEvent('email_verified');
 
       if (initialProfile?.name && finalPhone) {
+        trackAnalyticsEvent('sign_in');
         await completeAuth(0, {
           verifiedEmail: finalEmail,
           phone: finalPhone,
@@ -399,6 +421,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
     }
 
     setTimeout(() => {
+      trackAnalyticsEvent('sign_up_completed');
       void completeAuth(pointsAwardedNow, {
         verifiedEmail: verifiedEmailAddress.trim().toLowerCase(),
         phone: effectivePhone,
@@ -419,6 +442,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       method: 'email' | 'google';
       proof?: string;
       verifiedAt: string;
+      existingAddresses?: CustomerProfile['savedAddresses'];
+      existingJoinedAt?: string;
     }
   ) => {
     const uid = auth.currentUser?.uid || opts.verifiedEmail || opts.phone;
@@ -435,21 +460,24 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
       emailVerifiedAt: opts.verifiedAt,
       verificationMethod: opts.method,
       verificationProof: opts.proof || verificationProof,
-      savedAddresses: initialProfile?.savedAddresses || [
-        {
-          id: 'addr-home-default',
-          label: isArabic ? 'البيت' : 'Home',
-          type: 'home',
-          street: isArabic ? 'شارع الشيخ راشد' : 'Sheikh Rashid Street',
-          buildingOrVilla: isArabic ? 'فيلا 14' : 'Villa 14',
-          city: isArabic ? 'رأس الخيمة' : 'Ras Al Khaimah',
-          isDefault: true,
-        },
-      ],
+      savedAddresses:
+        (opts.existingAddresses && opts.existingAddresses.length > 0
+          ? opts.existingAddresses
+          : initialProfile?.savedAddresses) || [
+          {
+            id: 'addr-home-default',
+            label: isArabic ? 'البيت' : 'Home',
+            type: 'home',
+            street: isArabic ? 'شارع الشيخ راشد' : 'Sheikh Rashid Street',
+            buildingOrVilla: isArabic ? 'فيلا 14' : 'Villa 14',
+            city: isArabic ? 'رأس الخيمة' : 'Ras Al Khaimah',
+            isDefault: true,
+          },
+        ],
       loyaltyPoints: (initialProfile?.loyaltyPoints || 90) + pointsAwardedNow,
       welcomeBonusClaimed: false,
       completedOrdersCount: initialProfile?.completedOrdersCount || 0,
-      joinedAt: initialProfile?.joinedAt || nowIso,
+      joinedAt: opts.existingJoinedAt || initialProfile?.joinedAt || nowIso,
     };
 
     if (auth.currentUser) {
@@ -495,11 +523,12 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           <div className="absolute -top-12 -end-12 w-36 h-36 bg-amber-400/20 rounded-full blur-2xl pointer-events-none" />
 
           <button
+            type="button"
             onClick={onClose}
             aria-label={isArabic ? 'إغلاق' : 'Close'}
-            className="absolute top-4 end-4 w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition-colors cursor-pointer"
+            className="absolute top-3 end-3 min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
 
           <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-400/20 border border-amber-300/40 flex items-center justify-center mb-3 shadow-lg">

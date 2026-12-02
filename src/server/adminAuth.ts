@@ -115,6 +115,16 @@ export const adminDb = (() => {
   }
 })();
 
+export function getAdminFirestore(): FirebaseFirestore.Firestore | null {
+  if (!hasExplicitAdminCredentials || !adminAppInstance) {
+    return null;
+  }
+  if (adminDb && typeof adminDb.collection === 'function') {
+    return adminDb as FirebaseFirestore.Firestore;
+  }
+  return null;
+}
+
 // Ephemeral per-process CSPRNG secrets for local dev/test when env vars are unset
 // Strictly NEVER static hardcoded literals in source code.
 let ephemeralSessionSecret: string | null = null;
@@ -263,7 +273,9 @@ function generateUniqueUsername(preferredBase: string): string {
 
 async function persistMerchantCredentialToFirestore(record: MerchantCredentialRecord): Promise<void> {
   try {
-    await adminDb.collection('merchant_credentials').doc(record.merchantId).set({
+    const db = getAdminFirestore();
+    if (!db) return;
+    await db.collection('merchant_credentials').doc(record.merchantId).set({
       merchantId: record.merchantId,
       username: record.username,
       name: record.name,
@@ -282,6 +294,79 @@ async function persistMerchantCredentialToFirestore(record: MerchantCredentialRe
     // Graceful fallback when Firestore Admin credentials are offline in local test mode
   }
 }
+
+async function loadMerchantLockoutFromFirestore(
+  merchantId: string
+): Promise<{ failedAttempts: number; lockedUntil: number } | null> {
+  try {
+    const db = getAdminFirestore();
+    if (!db) return null;
+    const snap = await db.collection('merchant_login_attempts').doc(merchantId).get();
+    if (!snap.exists) return null;
+    const d = snap.data() || {};
+    return {
+      failedAttempts: typeof d.failedAttempts === 'number' ? d.failedAttempts : 0,
+      lockedUntil: typeof d.lockedUntil === 'number' ? d.lockedUntil : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function persistMerchantLockoutToFirestore(
+  merchantId: string,
+  failedAttempts: number,
+  lockedUntil: number
+): Promise<void> {
+  try {
+    const db = getAdminFirestore();
+    if (!db) return;
+    await db.collection('merchant_login_attempts').doc(merchantId).set(
+      {
+        merchantId,
+        failedAttempts,
+        lockedUntil,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+  } catch {
+    // Non-fatal fallback
+  }
+}
+
+// Best-effort hydration of persisted merchant credentials from Firestore on server boot
+void (async () => {
+  try {
+    const db = getAdminFirestore();
+    if (!db) return;
+    const snap = await db.collection('merchant_credentials').get();
+    snap.forEach((docSnap) => {
+      const d = docSnap.data() as Partial<MerchantCredentialRecord>;
+      if (d?.merchantId && d?.username && d?.salt && d?.secretHash) {
+        const rec: MerchantCredentialRecord = {
+          merchantId: d.merchantId,
+          username: d.username.toLowerCase(),
+          name: d.name || d.merchantId,
+          nameAr: d.nameAr || d.name || d.merchantId,
+          phone: d.phone || '',
+          salt: d.salt,
+          secretHash: d.secretHash,
+          disabled: Boolean(d.disabled),
+          tokenVersion: typeof d.tokenVersion === 'number' ? d.tokenVersion : 1,
+          failedAttempts: typeof d.failedAttempts === 'number' ? d.failedAttempts : 0,
+          lockedUntil: typeof d.lockedUntil === 'number' ? d.lockedUntil : 0,
+          createdAt: d.createdAt || new Date().toISOString(),
+          updatedAt: d.updatedAt || new Date().toISOString(),
+        };
+        merchantCredentialsById.set(rec.merchantId, rec);
+        merchantIdByUsername.set(rec.username, rec.merchantId);
+      }
+    });
+  } catch {
+    // Fallback to seeded credentials
+  }
+})();
 
 // Seed initial partner restaurants with unguessable random 8-digit scrypt hashes (plaintext discarded immediately)
 (function seedInitialMerchantCredentials() {
@@ -347,7 +432,7 @@ export async function createMerchantAccount(params: {
   }
 
   const username = generateUniqueUsername(rawId || cleanName);
-  const oneTimeSecretCode = String(crypto.randomInt(10000000, 100000000)); // 8 digits
+  const oneTimeSecretCode = String(crypto.randomInt(100000, 1000000)); // 6-digit PIN
   const salt = crypto.randomBytes(16).toString('hex');
   const secretHash = deriveScryptBuffer(oneTimeSecretCode, salt).toString('hex');
   const nowIso = new Date().toISOString();
@@ -379,8 +464,8 @@ export async function createMerchantAccount(params: {
 }
 
 /**
- * Resets a restaurant's 8-digit secret code, generates a new salt & scrypt hash,
- * increments tokenVersion to revoke active sessions, and returns the new code ONCE.
+ * Resets a restaurant's 6-digit secret PIN, generates a new salt & scrypt hash,
+ * increments tokenVersion to revoke active sessions, and returns the new 6-digit PIN ONCE.
  */
 export async function resetMerchantSecret(merchantId: string): Promise<{
   account: MerchantAccountPublicInfo;
@@ -391,7 +476,7 @@ export async function resetMerchantSecret(merchantId: string): Promise<{
     throw new Error('MERCHANT_NOT_FOUND: حساب المطعم غير موجود');
   }
 
-  const oneTimeSecretCode = String(crypto.randomInt(10000000, 100000000)); // 8 digits
+  const oneTimeSecretCode = String(crypto.randomInt(100000, 1000000)); // 6-digit PIN
   const newSalt = crypto.randomBytes(16).toString('hex');
   const newHash = deriveScryptBuffer(oneTimeSecretCode, newSalt).toString('hex');
   const nowIso = new Date().toISOString();
@@ -404,11 +489,87 @@ export async function resetMerchantSecret(merchantId: string): Promise<{
   record.updatedAt = nowIso;
 
   merchantCredentialsById.set(merchantId, record);
-  await persistMerchantCredentialToFirestore(record);
+  await Promise.all([
+    persistMerchantCredentialToFirestore(record),
+    persistMerchantLockoutToFirestore(merchantId, 0, 0),
+  ]);
 
   return {
     account: toPublicMerchantAccount(record),
     oneTimeSecretCode,
+  };
+}
+
+/**
+ * Allows an authenticated restaurant owner to change their own PIN to a new 6-digit PIN.
+ * Compatible with existing 8-digit hashes and new 6-digit PINs.
+ */
+export async function changeMerchantPin(params: {
+  merchantId: string;
+  currentPin: string;
+  newPin: string;
+}): Promise<{
+  success: boolean;
+  statusCode: number;
+  portalToken?: string;
+  account?: MerchantAccountPublicInfo;
+  error?: string;
+}> {
+  const cleanCurrent = (params.currentPin || '').trim();
+  const cleanNew = (params.newPin || '').trim();
+  if (!/^\d{6}$/.test(cleanNew)) {
+    return {
+      success: false,
+      statusCode: 400,
+      error: 'الرمز الجديد يجب أن يتكون من 6 أرقام فقط (New PIN must be exactly 6 digits).',
+    };
+  }
+  const record = merchantCredentialsById.get(params.merchantId);
+  if (!record || record.disabled) {
+    return {
+      success: false,
+      statusCode: 404,
+      error: 'حساب المطعم غير موجود أو موقوف.',
+    };
+  }
+  const derivedBuf = deriveScryptBuffer(cleanCurrent, record.salt);
+  const storedBuf = Buffer.from(record.secretHash, 'hex');
+  const isCurrentValid =
+    storedBuf.length === derivedBuf.length && crypto.timingSafeEqual(derivedBuf, storedBuf);
+  if (!isCurrentValid) {
+    return {
+      success: false,
+      statusCode: 401,
+      error: 'الرمز الحالي غير صحيح (Current PIN is incorrect).',
+    };
+  }
+
+  const newSalt = crypto.randomBytes(16).toString('hex');
+  const newHash = deriveScryptBuffer(cleanNew, newSalt).toString('hex');
+  record.salt = newSalt;
+  record.secretHash = newHash;
+  record.tokenVersion += 1;
+  record.failedAttempts = 0;
+  record.lockedUntil = 0;
+  record.updatedAt = new Date().toISOString();
+  merchantCredentialsById.set(record.merchantId, record);
+  await Promise.all([
+    persistMerchantCredentialToFirestore(record),
+    persistMerchantLockoutToFirestore(record.merchantId, 0, 0),
+  ]);
+
+  const portalToken = issuePortalSessionToken('merchant', {
+    merchantId: record.merchantId,
+    username: record.username,
+    tokenVersion: record.tokenVersion,
+    ttlSeconds: MERCHANT_REMEMBER_TTL_SECONDS,
+  });
+
+  return {
+    success: true,
+    statusCode: 200,
+    portalToken,
+    account: toPublicMerchantAccount(record),
   };
 }
 
@@ -461,6 +622,11 @@ export function listMerchantAccountsPublic(): MerchantAccountPublicInfo[] {
   return Array.from(merchantCredentialsById.values()).map(toPublicMerchantAccount);
 }
 
+export function getMerchantAccountPublicById(merchantId: string): MerchantAccountPublicInfo | null {
+  const rec = merchantCredentialsById.get(merchantId);
+  return rec ? toPublicMerchantAccount(rec) : null;
+}
+
 /**
  * Exposes raw credential record strictly for automated security test assertions.
  */
@@ -491,13 +657,16 @@ export function getMerchantCredentialRecordForTest(
  */
 export async function authenticateMerchantLogin(
   usernameInput: string,
-  secretCodeInput: string
+  secretCodeInput: string,
+  rememberDevice = true
 ): Promise<{
   success: boolean;
   statusCode: number;
   locked?: boolean;
   retryAfterSeconds?: number;
   portalToken?: string;
+  expiresInSeconds?: number;
+  rememberDevice?: boolean;
   merchant?: MerchantAccountPublicInfo;
   error?: string;
 }> {
@@ -529,6 +698,13 @@ export async function authenticateMerchantLogin(
     };
   }
 
+  // Sync persisted brute-force lockout state from Firestore (survives server restarts!)
+  const persistedLockout = await loadMerchantLockoutFromFirestore(record.merchantId);
+  if (persistedLockout) {
+    record.failedAttempts = Math.max(record.failedAttempts, persistedLockout.failedAttempts);
+    record.lockedUntil = Math.max(record.lockedUntil, persistedLockout.lockedUntil);
+  }
+
   const now = Date.now();
   if (record.lockedUntil > now) {
     const retryAfterSeconds = Math.ceil((record.lockedUntil - now) / 1000);
@@ -558,7 +734,10 @@ export async function authenticateMerchantLogin(
     record.lockedUntil = lockedUntil;
     record.updatedAt = new Date().toISOString();
     merchantCredentialsById.set(record.merchantId, record);
-    await persistMerchantCredentialToFirestore(record);
+    await Promise.all([
+      persistMerchantCredentialToFirestore(record),
+      persistMerchantLockoutToFirestore(record.merchantId, nextCount, lockedUntil),
+    ]);
 
     if (lockedUntil > 0) {
       return {
@@ -585,29 +764,37 @@ export async function authenticateMerchantLogin(
     };
   }
 
-  // Successful login: reset brute-force counters and issue short-lived HMAC-SHA256 token with merchantId
+  // Successful login: reset brute-force counters and issue signed HMAC-SHA256 token (90 days if stay signed in)
   record.failedAttempts = 0;
   record.lockedUntil = 0;
   record.updatedAt = new Date().toISOString();
   merchantCredentialsById.set(record.merchantId, record);
-  await persistMerchantCredentialToFirestore(record);
+  await Promise.all([
+    persistMerchantCredentialToFirestore(record),
+    persistMerchantLockoutToFirestore(record.merchantId, 0, 0),
+  ]);
 
+  const staySignedIn = rememberDevice !== false;
+  const ttlSeconds = staySignedIn ? MERCHANT_REMEMBER_TTL_SECONDS : DEFAULT_PORTAL_TOKEN_TTL_SECONDS;
   const portalToken = issuePortalSessionToken('merchant', {
     merchantId: record.merchantId,
     username: record.username,
     tokenVersion: record.tokenVersion,
+    ttlSeconds,
   });
 
   return {
     success: true,
     statusCode: 200,
     portalToken,
+    expiresInSeconds: ttlSeconds,
+    rememberDevice: staySignedIn,
     merchant: toPublicMerchantAccount(record),
   };
 }
 
 // ============================================================================
-// SIGNED PORTAL SESSION TOKENS (HMAC-SHA256 + merchantId + Short Expiration)
+// SIGNED PORTAL SESSION TOKENS (HMAC-SHA256 + merchantId + Persistent 90-Day Option)
 // ============================================================================
 
 export interface PortalSessionClaims {
@@ -619,7 +806,8 @@ export interface PortalSessionClaims {
   exp: number;
 }
 
-const DEFAULT_PORTAL_TOKEN_TTL_SECONDS = 2 * 60 * 60; // 2 hours short expiration
+const DEFAULT_PORTAL_TOKEN_TTL_SECONDS = 12 * 60 * 60; // 12 hours when "Stay signed in" is unchecked
+const MERCHANT_REMEMBER_TTL_SECONDS = 90 * 24 * 60 * 60; // 90 days when "Stay signed in" is checked
 
 /**
  * Signs a short-lived HMAC-SHA256 portal session token strictly for authenticated merchants.

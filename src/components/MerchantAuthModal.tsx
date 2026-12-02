@@ -18,6 +18,7 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
 }) => {
   const [username, setUsername] = useState('');
   const [secretCode, setSecretCode] = useState('');
+  const [rememberDevice, setRememberDevice] = useState(true);
   const [error, setError] = useState(false);
   const [serverErrorMsg, setServerErrorMsg] = useState<string | null>(null);
   const [lockoutTimer, setLockoutTimer] = useState(0);
@@ -69,6 +70,7 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
         body: JSON.stringify({
           username: cleanUsername,
           secretCode: cleanSecret,
+          rememberDevice,
         }),
       });
 
@@ -82,12 +84,20 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
       };
 
       if (res.ok && data.success && data.portalToken) {
-        setPortalSessionToken(data.portalToken);
+        setPortalSessionToken(data.portalToken, rememberDevice);
         setUsername('');
         setSecretCode('');
         setError(false);
         setServerErrorMsg(null);
         setLockoutTimer(0);
+        // Automatically prompt for browser notification permission right after restaurant owner logs in
+        try {
+          if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+            void Notification.requestPermission().catch(() => {});
+          }
+        } catch {
+          // Ignore browsers requiring explicit tap (the persistent Merchant Portal banner remains available)
+        }
         onSuccess(data.merchant);
       } else {
         setError(true);
@@ -123,12 +133,14 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
         className="relative w-full max-w-sm bg-[#FFFDF9] rounded-2xl shadow-2xl border border-[#EAE4DC] p-6 space-y-5 animate-in zoom-in-95 text-center"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Close Button */}
+        {/* Close Button (>=44x44px) */}
         <button
+          type="button"
           onClick={onClose}
-          className="absolute top-4 end-4 w-8 h-8 rounded-full bg-[#FAF7F2] border border-[#EAE4DC] flex items-center justify-center text-[#78716C] hover:text-[#1C1917] cursor-pointer"
+          aria-label={isArabic ? 'إغلاق' : 'Close'}
+          className="absolute top-3 end-3 min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-[#FAF7F2] border border-[#EAE4DC] flex items-center justify-center text-[#78716C] hover:text-[#1C1917] cursor-pointer"
         >
-          <X className="w-4 h-4" />
+          <X className="w-5 h-5" />
         </button>
 
         {/* Security Shield Icon */}
@@ -150,8 +162,8 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
           </h3>
           <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
             {isArabic
-              ? 'أدخل معرّف المتجر (ID) والرمز السري المكون من 8 أرقام للدخول إلى متجرك فقط دون رؤية أي متجر آخر.'
-              : 'Enter your dedicated Store ID (or username) and 8-digit secret code to access only your store.'}
+              ? 'أدخل معرّف المتجر والرمز السري (6 أرقام) مرة واحدة لتبقى مسجل الدخول على هذا الجهاز وتستقبل الطلبات فوراً.'
+              : 'Enter your Store ID and 6-digit PIN once to stay signed in on this device and receive orders instantly.'}
           </p>
         </div>
 
@@ -213,7 +225,7 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
 
             <div>
               <label className="block text-xs font-bold text-[#1C1917] mb-1">
-                {isArabic ? 'الرمز السري للشريك (8 أرقام)' : 'Secret Access Code (8 digits)'}
+                {isArabic ? 'الرمز السري للشريك (6 أرقام)' : 'Secret PIN (6 digits)'}
               </label>
               <div className="relative">
                 <input
@@ -222,7 +234,7 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
                   autoComplete="current-password"
                   dir="ltr"
                   maxLength={16}
-                  placeholder="••••••••"
+                  placeholder="••••••"
                   value={secretCode}
                   onChange={(e) => {
                     setSecretCode(e.target.value);
@@ -234,6 +246,20 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
               </div>
             </div>
 
+            <label className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#FAF7F2] border border-[#EAE4DC] cursor-pointer select-none min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                className="w-4 h-4 accent-[#DC2626] rounded cursor-pointer"
+              />
+              <span className="text-xs font-bold text-[#1C1917]">
+                {isArabic
+                  ? 'البقاء مسجل الدخول على هذا الجهاز (حتى 90 يوماً)'
+                  : 'Stay signed in on this device (up to 90 days)'}
+              </span>
+            </label>
+
             {(error || serverErrorMsg) && (
               <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-[#DC2626] font-bold text-center">
                 {serverErrorMsg}
@@ -243,7 +269,7 @@ export const MerchantAuthModal: React.FC<MerchantAuthModalProps> = ({
             <button
               type="submit"
               disabled={isVerifying}
-              className="w-full h-11 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-md shadow-red-600/20 transition-all"
+              className="w-full min-h-[48px] h-12 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 text-white font-bold text-xs cursor-pointer shadow-md shadow-red-600/20 transition-all"
             >
               {isVerifying
                 ? isArabic

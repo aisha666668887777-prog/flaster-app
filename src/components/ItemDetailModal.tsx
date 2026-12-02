@@ -72,23 +72,25 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
         className="relative w-full max-w-2xl bg-[#FFFDF9] rounded-2xl shadow-2xl overflow-hidden border border-[#EAE4DC] my-8 animate-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Floating Actions: Favorite & Close Button */}
-        <div className="absolute top-4 end-4 z-20 flex items-center gap-2">
+        {/* Floating Actions: Favorite & Close Button (>=44x44px) */}
+        <div className="absolute top-3 end-3 z-20 flex items-center gap-2">
           <button
+            type="button"
             onClick={() => onToggleFavorite(item.id)}
-            className={`w-9 h-9 rounded-full backdrop-blur-md border border-[#EAE4DC] flex items-center justify-center shadow-md transition-transform active:scale-90 ${
+            className={`min-w-[44px] min-h-[44px] w-11 h-11 rounded-full backdrop-blur-md border border-[#EAE4DC] flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer ${
               isFavorite
                 ? 'bg-white text-[#ee5253]'
                 : 'bg-white/90 text-stone-400 hover:text-[#ee5253]'
             }`}
             title={lang === 'ar' ? 'إضافة إلى المفضلة' : 'Save to Favorites'}
           >
-            <Heart className={`w-4 h-4 ${isFavorite ? 'fill-[#ee5253] text-[#ee5253]' : ''}`} />
+            <Heart className={`w-5 h-5 ${isFavorite ? 'fill-[#ee5253] text-[#ee5253]' : ''}`} />
           </button>
 
           <button
+            type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-white/90 backdrop-blur-md border border-[#EAE4DC] text-[#1C1917] hover:bg-white flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer"
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-white/95 backdrop-blur-md border border-[#EAE4DC] text-[#1C1917] hover:bg-white flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer"
             aria-label={t.close}
           >
             <X className="w-5 h-5" />
@@ -296,15 +298,16 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           </div>
         </div>
 
-        {/* Modal Sticky Bottom Action Footer */}
-        <div className="p-4 sm:p-6 bg-[#FAF7F2] border-t border-[#EAE4DC] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+        {/* Modal Sticky Bottom Action Footer with Safe Area Padding */}
+        <div className="p-4 sm:p-6 pwa-safe-bottom bg-[#FAF7F2] border-t border-[#EAE4DC] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
           {/* Price & Quantity Selector */}
           <div className="flex items-center justify-between sm:justify-start gap-5">
             <div className="flex items-center border border-[#EAE4DC] rounded-xl bg-[#FFFDF9] p-1">
               <button
+                type="button"
                 onClick={() => setQuantity(Math.max(1, quantity - 1))}
                 disabled={quantity <= 1}
-                className="w-8 h-8 flex items-center justify-center text-[#78716C] hover:text-[#1C1917] disabled:opacity-30 cursor-pointer"
+                className="min-w-[36px] min-h-[36px] w-9 h-9 flex items-center justify-center text-[#78716C] hover:text-[#1C1917] disabled:opacity-30 cursor-pointer"
               >
                 <Minus className="w-4 h-4" />
               </button>
@@ -312,9 +315,10 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
                 {quantity}
               </span>
               <button
+                type="button"
                 onClick={() => setQuantity(Math.min(maxAllowed, quantity + 1))}
                 disabled={quantity >= maxAllowed}
-                className="w-8 h-8 flex items-center justify-center text-[#78716C] hover:text-[#1C1917] disabled:opacity-30 cursor-pointer"
+                className="min-w-[36px] min-h-[36px] w-9 h-9 flex items-center justify-center text-[#78716C] hover:text-[#1C1917] disabled:opacity-30 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -336,9 +340,13 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
                 </span>
               </div>
               <span className="text-[10px] text-emerald-800 font-semibold mt-0.5">
-                {isArabic
-                  ? 'استلام شخصي من المطعم • شامل الضريبة'
-                  : 'Self-pickup at restaurant • VAT included'}
+                {item.merchant.offersDelivery && item.deliveryAvailable !== false
+                  ? isArabic
+                    ? 'استلام من المطعم أو توصيل المطعم • الدفع عند الاستلام'
+                    : 'Pickup or restaurant delivery • Pay directly'
+                  : isArabic
+                    ? 'استلام شخصي من المطعم • الدفع عند المطعم'
+                    : 'Self-pickup at restaurant • Pay at restaurant'}
               </span>
             </div>
           </div>

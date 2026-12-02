@@ -102,20 +102,20 @@ export async function applyPwaUpdateNow(): Promise<void> {
  * Fallback version check against /api/version (never cached) so iOS/Android standalone PWAs
  * still detect a new Render deployment even if the browser deferred checking sw.js.
  */
-async function checkServerVersionFallback(): Promise<void> {
-  if (!navigator.onLine) return;
+async function checkServerVersionFallback(): Promise<{ hasNewer: boolean; version: string }> {
+  if (!navigator.onLine) return { hasNewer: false, version: APP_VERSION };
   try {
     const res = await fetch(`/api/version?t=${Date.now()}`, {
       cache: 'no-store',
       headers: { 'Cache-Control': 'no-cache' },
     });
-    if (!res.ok) return;
+    if (!res.ok) return { hasNewer: false, version: APP_VERSION };
     const data = (await res.json()) as {
       success?: boolean;
       version?: string;
       buildId?: string;
     };
-    if (!data?.success || !data.buildId) return;
+    if (!data?.success || !data.buildId) return { hasNewer: false, version: APP_VERSION };
 
     // Only treat as a newer build when both sides carry a real buildId and they differ
     if (data.buildId !== APP_BUILD_ID && data.buildId !== APP_VERSION) {
@@ -129,9 +129,40 @@ async function checkServerVersionFallback(): Promise<void> {
         isUpdating: false,
         latestVersion: data.version,
       });
+      return { hasNewer: true, version: data.version || APP_VERSION };
     }
+    return { hasNewer: false, version: data.version || APP_VERSION };
   } catch {
-    // Ignore transient offline errors
+    return { hasNewer: false, version: APP_VERSION };
+  }
+}
+
+/**
+ * Triggered when the user taps the footer version badge (e.g. v1.5.0).
+ * Checks both the service worker and /api/version without ever clearing auth/localStorage.
+ */
+export async function checkForUpdatesManually(): Promise<{
+  status: 'update_found' | 'up_to_date' | 'offline';
+  version: string;
+}> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { status: 'offline', version: APP_VERSION };
+  }
+  try {
+    if (activeRegistration) {
+      await activeRegistration.update().catch(() => {});
+      if (activeRegistration.waiting) {
+        setState({ updateAvailable: true, isUpdating: false });
+        return { status: 'update_found', version: state.latestVersion || APP_VERSION };
+      }
+    }
+    const serverCheck = await checkServerVersionFallback();
+    if (serverCheck.hasNewer || state.updateAvailable) {
+      return { status: 'update_found', version: serverCheck.version };
+    }
+    return { status: 'up_to_date', version: serverCheck.version || APP_VERSION };
+  } catch {
+    return { status: 'up_to_date', version: APP_VERSION };
   }
 }
 

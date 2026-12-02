@@ -12,6 +12,7 @@ import {
   Package,
   ShieldCheck,
   Store,
+  Truck,
 } from 'lucide-react';
 import { Order, Language } from '../types';
 import { translations } from '../translations';
@@ -71,13 +72,33 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
     setTimeout(() => setSharedToast(false), 2500);
   };
 
-  // 4 clear stages: Placed (0) -> Accepted (1) -> Ready (2) -> Completed (3)
+  // 5 live stages: Placed (0) -> Accepted (1) -> Preparing (2) -> Ready / Out for delivery (3) -> Completed (4)
   const getOrderStageIndex = (order: Order): number => {
-    if (isOrderCompleted(order)) return 3;
-    const wf = order.workflowStatus || 'placed';
-    if (wf === 'ready' || wf === 'picked_up' || wf === 'delivered') return 2;
-    if (wf === 'accepted' || wf === 'preparing') return 1;
+    if (isOrderCompleted(order)) return 4;
+    const wf = (order.workflowStatus || 'placed').toLowerCase();
+    if (wf === 'out_for_delivery' || wf === 'ready' || wf === 'picked_up' || wf === 'delivered') return 3;
+    if (wf === 'preparing') return 2;
+    if (wf === 'accepted') return 1;
     return 0;
+  };
+
+  const getStatusLabel = (order: Order): string => {
+    if (isOrderCancelled(order)) return isArabic ? 'ملغي' : 'Cancelled';
+    if (isOrderCompleted(order)) return isArabic ? 'مكتمل ✓' : 'Completed ✓';
+    const wf = (order.workflowStatus || 'placed').toLowerCase();
+    if (wf === 'out_for_delivery') return isArabic ? 'في الطريق للتوصيل 🚗' : 'Out for delivery 🚗';
+    if (wf === 'ready' || wf === 'picked_up') {
+      return order.fulfillmentType === 'delivery'
+        ? isArabic
+          ? 'جاهز للتوصيل 📦'
+          : 'Ready for delivery 📦'
+        : isArabic
+          ? 'جاهز للاستلام 📦'
+          : 'Ready for pickup 📦';
+    }
+    if (wf === 'preparing') return isArabic ? 'قيد التحضير 👨‍🍳' : 'Preparing 👨‍🍳';
+    if (wf === 'accepted') return isArabic ? 'تم القبول ✓' : 'Accepted ✓';
+    return isArabic ? 'تم إرسال الطلب' : 'Placed';
   };
 
   const isOrderCancelAllowed = (order: Order): boolean => {
@@ -88,24 +109,24 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-6 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-4xl bg-white rounded-2xl shadow-elevation-4 overflow-hidden border border-[#EAE4DC] my-8 animate-in zoom-in-95 duration-200 flex flex-col max-h-[88vh]"
+        className="relative w-full max-w-4xl bg-white rounded-t-3xl sm:rounded-2xl shadow-elevation-4 overflow-hidden border border-[#EAE4DC] animate-in zoom-in-95 duration-200 flex flex-col max-h-[92vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="p-5 sm:p-6 border-b border-[#EAE4DC] flex items-center justify-between bg-[#FAF8F5]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center text-[#D97706]">
+        {/* Sticky Header */}
+        <div className="shrink-0 p-4 sm:p-5 border-b border-[#EAE4DC] flex items-center justify-between gap-2 bg-[#FAF8F5]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center text-[#D97706] shrink-0">
               <QrCode className="w-5 h-5" />
             </div>
-            <div>
-              <h3 className="font-headline font-bold text-lg text-[#0F172A]">
-                {isArabic ? 'سجل الطلبات ورموز الاستلام' : 'My Orders & Pickup Codes'}
+            <div className="min-w-0">
+              <h3 className="font-headline font-bold text-base sm:text-lg text-[#0F172A] truncate">
+                {isArabic ? 'طلباتي وتتبع الحالة' : 'My Orders & Live Tracking'}
               </h3>
-              <p className="text-xs text-[#64748B]">
+              <p className="text-xs text-[#64748B] truncate">
                 {orders.length}{' '}
                 {isArabic ? 'طلبات مسجلة في حسابك' : 'orders registered in your account'}
               </p>
@@ -115,56 +136,60 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-10 h-10 rounded-full bg-slate-100 hover:bg-slate-200 border border-[#CBD5E1] text-[#0F172A] flex items-center justify-center transition-all cursor-pointer"
+            aria-label={isArabic ? 'إغلاق' : 'Close'}
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 border border-[#CBD5E1] text-[#0F172A] flex items-center justify-center transition-all cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Filter Tabs */}
-        <div className="flex items-center gap-2 px-6 pt-3 border-b border-[#EAE4DC] bg-[#FAF8F5]/50">
+        {/* Sticky Filter Tabs (>=44px tap targets) */}
+        <div className="shrink-0 flex items-center gap-1.5 px-3 sm:px-6 border-b border-[#EAE4DC] bg-[#FAF8F5]/70 overflow-x-auto">
           <button
+            type="button"
             onClick={() => {
               setFilterTab('active');
               setSelectedOrderId(null);
             }}
-            className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
               filterTab === 'active'
                 ? 'border-[#DC2626] text-[#DC2626]'
                 : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
-            <span>{isArabic ? 'الطلبات النشطة' : 'Active Orders'}</span>
-            <span className="px-1.5 py-0.2 rounded-full bg-red-100 text-[#DC2626] text-[10px] font-bold">
+            <span>{isArabic ? 'النشطة' : 'Active'}</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-red-100 text-[#DC2626] text-[10px] font-bold leading-none">
               {orders.filter((o) => !isOrderCompleted(o) && !isOrderCancelled(o)).length}
             </span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setFilterTab('completed');
               setSelectedOrderId(null);
             }}
-            className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
               filterTab === 'completed'
                 ? 'border-[#059669] text-[#059669]'
                 : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
             }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            <span>{isArabic ? 'الطلبات المكتملة' : 'Completed'}</span>
-            <span className="px-1.5 py-0.2 rounded-full bg-emerald-100 text-[#059669] text-[10px] font-bold">
+            <span>{isArabic ? 'المكتملة' : 'Completed'}</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-[#059669] text-[10px] font-bold leading-none">
               {orders.filter((o) => isOrderCompleted(o)).length}
             </span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setFilterTab('all');
               setSelectedOrderId(null);
             }}
-            className={`pb-3 px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`min-h-[44px] px-3 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
               filterTab === 'all'
                 ? 'border-slate-800 text-slate-900'
                 : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
@@ -172,7 +197,7 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
           >
             <Package className="w-3.5 h-3.5" />
             <span>
-              {isArabic ? 'كافة الطلبات' : 'All Orders'} ({orders.length})
+              {isArabic ? 'الكل' : 'All'} ({orders.length})
             </span>
           </button>
         </div>
@@ -213,10 +238,11 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x rtl:md:divide-x-reverse divide-[#EAE4DC]">
-            {/* Orders List Sidebar */}
-            <div className="md:col-span-5 p-4 space-y-2 bg-[#FAF8F5]/40 overflow-y-auto">
-              <span className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider px-2">
+          /* Single Continuous Vertical Scroll Container (Zero nested inner scrollbars!) */
+          <div className="flex-1 overflow-y-auto pwa-safe-bottom grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x rtl:md:divide-x-reverse divide-[#EAE4DC]">
+            {/* Orders Selector List */}
+            <div className="md:col-span-5 p-4 space-y-2 bg-[#FAF8F5]/40">
+              <span className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider px-1 block">
                 {isArabic ? 'اختر الطلب لعرض التفاصيل' : 'Select Order Details'}
               </span>
               {filteredOrders.map((order) => {
@@ -228,8 +254,9 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
                 return (
                   <button
                     key={order.id}
+                    type="button"
                     onClick={() => setSelectedOrderId(order.id)}
-                    className={`w-full text-start p-3 rounded-xl border transition-all text-xs flex items-center justify-between cursor-pointer ${
+                    className={`w-full min-h-[56px] text-start p-3 rounded-xl border transition-all text-xs flex items-center justify-between cursor-pointer ${
                       isSelected
                         ? 'bg-white border-[#DC2626] shadow-elevation-1 ring-1 ring-red-400/20'
                         : 'bg-white/80 border-[#EAE4DC] hover:bg-white'
@@ -259,17 +286,7 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
                             : 'bg-emerald-100 text-emerald-800'
                       }`}
                     >
-                      {cancelled
-                        ? isArabic
-                          ? 'ملغي'
-                          : 'Cancelled'
-                        : completed
-                          ? isArabic
-                            ? 'مكتمل ✓'
-                            : 'Completed'
-                          : isArabic
-                            ? 'نشط'
-                            : 'Active'}
+                      {getStatusLabel(order)}
                     </span>
                   </button>
                 );
@@ -278,7 +295,7 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
 
             {/* Active Selected Order Pass Detail */}
             {activeOrder && (
-              <div className="md:col-span-7 p-6 space-y-5 overflow-y-auto">
+              <div className="md:col-span-7 p-4 sm:p-6 space-y-5">
                 {/* Status Alert Banner */}
                 {isOrderCancelled(activeOrder) ? (
                   <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex items-center gap-3 text-xs">
@@ -321,57 +338,47 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
                   </div>
                 )}
 
-                {/* Simplified 4-Step Order Stage Stepper: Placed -> Accepted -> Ready -> Completed */}
+                {/* 5-Step Live Order Tracking Stepper: Placed -> Accepted -> Preparing -> Ready/Out for Delivery -> Completed */}
                 <div className="bg-[#FAF8F5] border border-[#EAE4DC] rounded-xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="font-bold text-[#0F172A]">
-                      {isArabic ? 'حالة الطلب:' : 'Order Status:'}
+                      {isArabic ? 'تتبع حالة الطلب المباشر:' : 'Live Order Tracking:'}
                     </span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-100 text-amber-800 border border-amber-300">
-                      {isOrderCancelled(activeOrder)
-                        ? isArabic
-                          ? 'ملغي (Cancelled)'
-                          : 'Cancelled'
-                        : isOrderCompleted(activeOrder)
-                          ? isArabic
-                            ? 'مكتمل (Completed) ✓'
-                            : 'Completed ✓'
-                          : activeOrder.workflowStatus === 'ready' ||
-                              activeOrder.workflowStatus === 'picked_up'
-                            ? isArabic
-                              ? 'جاهز للاستلام (Ready) 📦'
-                              : 'Ready for Pickup 📦'
-                            : activeOrder.workflowStatus === 'accepted' ||
-                                activeOrder.workflowStatus === 'preparing'
-                              ? isArabic
-                                ? 'مقبول (Accepted) 👨‍🍳'
-                                : 'Accepted 👨‍🍳'
-                              : isArabic
-                                ? 'مرسل (Placed)'
-                                : 'Placed'}
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                      {getStatusLabel(activeOrder)}
                     </span>
                   </div>
 
                   {!isOrderCancelled(activeOrder) && (() => {
                     const stageIdx = getOrderStageIndex(activeOrder);
+                    const isDelivery = activeOrder.fulfillmentType === 'delivery';
                     const steps = [
-                      { label: isArabic ? 'مرسل' : 'Placed' },
+                      { label: isArabic ? 'تم الطلب' : 'Placed' },
                       { label: isArabic ? 'مقبول' : 'Accepted' },
-                      { label: isArabic ? 'جاهز' : 'Ready' },
+                      { label: isArabic ? 'تحضير' : 'Preparing' },
+                      {
+                        label: isDelivery
+                          ? isArabic
+                            ? 'في الطريق'
+                            : 'Out for delivery'
+                          : isArabic
+                            ? 'جاهز'
+                            : 'Ready',
+                      },
                       { label: isArabic ? 'مكتمل' : 'Completed' },
                     ];
                     return (
-                      <div className="grid grid-cols-4 gap-1.5 text-center pt-1">
+                      <div className="grid grid-cols-5 gap-1 text-center pt-1">
                         {steps.map((st, idx) => (
                           <div key={idx} className="space-y-1">
                             <div
-                              className={`h-1.5 rounded-full ${
+                              className={`h-1.5 rounded-full transition-colors ${
                                 idx <= stageIdx ? 'bg-emerald-500' : 'bg-slate-200'
                               }`}
                             />
                             <span
-                              className={`text-[10px] font-semibold block ${
-                                idx === stageIdx ? 'text-emerald-800 font-bold' : 'text-slate-500'
+                              className={`text-[9px] sm:text-[10px] font-semibold block leading-tight ${
+                                idx === stageIdx ? 'text-emerald-800 font-extrabold' : 'text-slate-500'
                               }`}
                             >
                               {st.label}
@@ -382,6 +389,26 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
                     );
                   })()}
                 </div>
+
+                {/* Delivery Notice & Address when fulfillmentType === 'delivery' */}
+                {activeOrder.fulfillmentType === 'delivery' && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1">
+                    <div className="flex items-center gap-1.5 font-bold">
+                      <Truck className="w-4 h-4 text-[#9E1B28]" />
+                      <span>
+                        {isArabic
+                          ? 'التوصيل يتم بواسطة المطعم مباشرة.'
+                          : 'Delivery is provided by the restaurant.'}
+                      </span>
+                    </div>
+                    {activeOrder.deliveryAddress && (
+                      <p className="text-[11px] text-amber-900">
+                        {isArabic ? 'العنوان: ' : 'Address: '}
+                        {activeOrder.deliveryAddress}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Unified 6-Digit Pickup Code Box */}
                 <div className="border-2 border-dashed border-[#CBD5E1] rounded-2xl p-5 bg-[#FAF8F5]/80 text-center space-y-4 relative overflow-hidden">
@@ -482,8 +509,9 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 gap-2">
                     <button
+                      type="button"
                       onClick={() => onViewReceipt && onViewReceipt(activeOrder)}
-                      className="py-2.5 px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      className="min-h-[44px] py-2.5 px-3 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Receipt className="w-3.5 h-3.5 text-amber-700" />
                       <span>{isArabic ? 'الإيصال الرقمي' : 'Digital Receipt'}</span>
@@ -491,16 +519,18 @@ export const ActiveOrdersModal: React.FC<ActiveOrdersModalProps> = ({
 
                     {isOrderCancelAllowed(activeOrder) ? (
                       <button
+                        type="button"
                         onClick={() => onRequestRefund && onRequestRefund(activeOrder)}
-                        className="py-2.5 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        className="min-h-[44px] py-2.5 px-3 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5 text-rose-600" />
                         <span>{isArabic ? 'إلغاء الطلب' : 'Cancel Order'}</span>
                       </button>
                     ) : (
                       <button
+                        type="button"
                         onClick={handleShare}
-                        className="py-2.5 px-3 rounded-xl border border-[#CBD5E1] hover:bg-slate-50 text-[#0F172A] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        className="min-h-[44px] py-2.5 px-3 rounded-xl border border-[#CBD5E1] hover:bg-slate-50 text-[#0F172A] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Share2 className="w-3.5 h-3.5 text-[#DC2626]" />
                         <span>{t.shareImpact}</span>

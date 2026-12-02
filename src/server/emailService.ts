@@ -44,7 +44,7 @@ function isUnverifiedDomainResendError(statusCode: number, bodyText: string): bo
 
 function getResendConfig() {
   const apiKey = (process.env.RESEND_API_KEY || '').trim();
-  const fromAddress = (process.env.EMAIL_FROM || '').trim();
+  const fromAddress = (process.env.EMAIL_FROM || process.env.RESEND_FROM_EMAIL || '').trim();
   const explicitlyUnverified =
     (process.env.RESEND_DOMAIN_VERIFIED || '').trim().toLowerCase() === 'false';
   const recentlyRejectedForDomain =
@@ -71,7 +71,7 @@ function getSmtpConfig() {
   const port = Number(process.env.SMTP_PORT || 587);
   const user = (process.env.SMTP_USER || '').trim();
   const pass = (process.env.SMTP_PASS || '').trim();
-  const fromAddress = (process.env.EMAIL_FROM || user).trim();
+  const fromAddress = (process.env.EMAIL_FROM || process.env.RESEND_FROM_EMAIL || user).trim();
   const secure = process.env.SMTP_SECURE === 'true' || port === 465;
   return {
     host,

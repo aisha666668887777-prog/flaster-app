@@ -15,12 +15,12 @@ import { redeemPointsForOrder, refundRedeemedPoints, awardPurchaseReward } from 
 import {
   CUSTOMER_SERVICE_FEE_AED,
   CUSTOMER_SERVICE_FEE_FILS,
-  calculateIncludedVatFils,
   filsToAed,
   formatSequentialInvoiceNumber,
 } from '../config/platformConfig.ts';
 import {
   calculateOrderFinancials,
+  getMerchantDeliverySettings,
   getNextSequentialInvoiceNumber,
   getMerchantCommissionPercent,
   getMerchantSubscriptionTier,
@@ -58,7 +58,6 @@ export interface CreateOrderResult {
   code?: string;
   pickupCode?: string;
   totalFils?: number;
-  vatFils?: number;
   serviceFeeFils?: number;
   deliveryFeeFils?: number;
   subtotalFils?: number;
@@ -89,7 +88,6 @@ export interface StoredServerOrder {
   deliveryFeeFils: number;
   pointsDiscountFils: number;
   pointsRedeemed: number;
-  vatFils: number;
   totalFils: number;
   commissionPercentAtOrder?: number;
   platformCommissionFils?: number;
@@ -107,6 +105,7 @@ export interface StoredServerOrder {
   refundStatus?: 'none' | 'requested' | 'refunded' | 'rejected';
   refundReason?: string;
   refundedAt?: string;
+  acceptedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -278,6 +277,7 @@ async function fetchSurplusItemFromFirestoreRest(
       possibleContents: { en: [], ar: [] },
       allergens: [],
       isHalal: readFsFieldBool(fields, 'isHalal', true),
+      deliveryAvailable: readFsFieldBool(fields, 'deliveryAvailable', true),
       tags: ['Flaster'],
     };
 
@@ -373,6 +373,36 @@ export function getServerOrder(orderId: string): StoredServerOrder | undefined {
   return serverOrdersCache.get(orderId);
 }
 
+export function getAllServerOrdersSnapshot(): Array<{
+  id: string;
+  customerId: string;
+  customerPhone: string;
+  merchantId: string;
+  merchantName: string;
+  status: string;
+  createdAt: string;
+  acceptedAt?: string;
+  items: Array<{ itemId: string; title: string; quantity: number }>;
+}> {
+  return Array.from(serverOrdersCache.values()).map((o) => ({
+    id: o.id,
+    customerId: o.customerId,
+    customerPhone: o.customerPhone,
+    merchantId: o.merchantId,
+    merchantName: o.item?.merchant?.nameAr || o.item?.merchant?.name || o.merchantId,
+    status: o.workflowStatus || o.status,
+    createdAt: o.createdAt,
+    acceptedAt: o.acceptedAt,
+    items: [
+      {
+        itemId: o.item?.id || '',
+        title: o.item?.title?.ar || o.item?.title?.en || '',
+        quantity: o.quantity || 1,
+      },
+    ],
+  }));
+}
+
 export function getRefundAuditLogs(): RefundAuditLog[] {
   return [...refundAuditLogs];
 }
@@ -395,12 +425,10 @@ function toUiOrder(stored: StoredServerOrder): Order {
     deliveryAddress: stored.deliveryAddress,
     subtotalFils: stored.subtotalFils,
     serviceFeeFils: stored.serviceFeeFils ?? CUSTOMER_SERVICE_FEE_FILS,
-    deliveryFeeFils: 0,
+    deliveryFeeFils: stored.deliveryFeeFils ?? 0,
     pointsDiscountFils: stored.pointsDiscountFils,
     pointsRedeemed: stored.pointsRedeemed,
     totalFils: stored.totalFils,
-    vatFils: stored.vatFils,
-    vatAed: filsToAed(stored.vatFils),
     commissionPercentAtOrder: stored.commissionPercentAtOrder,
     platformCommissionFils: stored.platformCommissionFils,
     merchantEarningsFils: stored.merchantEarningsFils,
@@ -409,10 +437,11 @@ function toUiOrder(stored: StoredServerOrder): Order {
     quantity: stored.quantity || 1,
     totalAed: filsToAed(stored.totalFils),
     serviceFeeAed: filsToAed(stored.serviceFeeFils ?? CUSTOMER_SERVICE_FEE_FILS),
-    deliveryFeeAed: 0,
+    deliveryFeeAed: filsToAed(stored.deliveryFeeFils ?? 0),
     pointsDiscountAed: filsToAed(stored.pointsDiscountFils),
     co2SavedKg: Number(((stored.item?.co2SavedKg || 2.5) * (stored.quantity || 1)).toFixed(1)),
     createdAt: stored.createdAt,
+    acceptedAt: stored.acceptedAt,
     pickupStart: stored.item?.pickupStart || '20:00',
     pickupEnd: stored.item?.pickupEnd || '22:30',
     pickupDate: stored.item?.pickupDate || 'today',
@@ -492,10 +521,9 @@ export async function getAllOrdersSynced(filter?: {
             typeof data.serviceFeeFils === 'number'
               ? Number(data.serviceFeeFils)
               : CUSTOMER_SERVICE_FEE_FILS,
-          deliveryFeeFils: 0,
+          deliveryFeeFils: typeof data.deliveryFeeFils === 'number' ? Math.max(0, Math.round(Number(data.deliveryFeeFils))) : 0,
           pointsDiscountFils: Number(data.pointsDiscountFils || 0),
           pointsRedeemed: Number(data.pointsRedeemed || 0),
-          vatFils: Number(data.vatFils || calculateIncludedVatFils(totalFils)),
           totalFils,
           commissionPercentAtOrder:
             typeof data.commissionPercentAtOrder === 'number'
@@ -531,6 +559,7 @@ export async function getAllOrdersSynced(filter?: {
           refundStatus: (data.refundStatus as StoredServerOrder['refundStatus']) || 'none',
           refundReason: data.refundReason ? String(data.refundReason) : undefined,
           refundedAt: data.refundedAt ? String(data.refundedAt) : undefined,
+          acceptedAt: data.acceptedAt ? String(data.acceptedAt) : undefined,
           createdAt: String(data.createdAt || new Date().toISOString()),
           updatedAt: String(data.updatedAt || data.createdAt || new Date().toISOString()),
         };
@@ -658,7 +687,6 @@ export async function validateAndProcessOrderRefund(params: {
           deliveryFeeFils: 0,
           pointsDiscountFils: Number(data.pointsDiscountFils || 0),
           pointsRedeemed: Number(data.pointsRedeemed || 0),
-          vatFils: Number(data.vatFils || 0),
           totalFils: Number(data.totalFils || 0),
           fulfillmentType: data.fulfillmentType === 'delivery' ? 'delivery' : 'pickup',
           paymentMethod: data.paymentMethod || 'pickup_cash',
@@ -797,13 +825,13 @@ export async function validateAndProcessOrderRefund(params: {
         orderId,
         refundStatus: 'rejected',
         auditLog: rejectedLog,
-        messageAr: `عذراً، لا يمكن إلغاء أو استرداد الطلب بعد قبول المتجر له أو بدء تحضيره أو استلامه (الحالة الحالية: ${authoritativeStatus}). يُسمح بالاسترداد فقط قبل قبول المتجر للطلب.`,
-        messageEn: `Refund denied: Orders can only be cancelled or refunded before the merchant accepts or prepares the order (Current status: ${authoritativeStatus}).`,
+        messageAr: `عذراً، لا يمكن إلغاء الطلب بعد قبول المطعم له أو بدء تحضيره أو استلامه (الحالة الحالية: ${authoritativeStatus}). يُسمح بالإلغاء فقط قبل قبول المطعم للطلب.`,
+        messageEn: `Cancellation denied: Orders can only be cancelled before the restaurant accepts or starts preparing the order (Current status: ${authoritativeStatus}).`,
         error: rejectionReason,
       };
     }
 
-    // Mark refunded atomically
+    // Mark cancelled atomically
     refundedOrderIds.add(orderId);
 
     if (cachedOrder) {
@@ -852,7 +880,7 @@ export async function validateAndProcessOrderRefund(params: {
         );
       await adminDb.collection('refund_logs').doc(approvedLog.id).set(approvedLog);
     } catch (err) {
-      console.warn('[Refund] Local Firestore persist fallback:', err instanceof Error ? err.message : err);
+      console.warn('[Cancel] Local Firestore persist fallback:', err instanceof Error ? err.message : err);
     }
 
     return {
@@ -861,9 +889,8 @@ export async function validateAndProcessOrderRefund(params: {
       refundStatus: 'refunded',
       refundedAmountFils: requestedAmountFils,
       auditLog: approvedLog,
-      messageAr:
-        'تمت الموافقة على الاسترداد وإلغاء الطلب بنجاح (قبل قبول المتجر). سيتم إرجاع المبلغ والنقاط فوراً.',
-      messageEn: 'Refund approved and order cancelled successfully prior to merchant acceptance.',
+      messageAr: 'تم إلغاء الطلب بنجاح (قبل قبول المطعم).',
+      messageEn: 'Order cancelled successfully prior to restaurant acceptance.',
     };
   } finally {
     activeRefundLocks.delete(orderId);
@@ -1006,9 +1033,10 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     idempotencyKey,
     pointsToRedeem = 0,
   } = params;
-  // Delivery is disabled: all orders are collected directly at the restaurant
-  const effectiveFulfillmentType: FulfillmentType = 'pickup';
-  const deliveryAddress = '';
+  // Restaurant-own delivery is optional and validated strictly against merchant & per-item settings below
+  const requestedDelivery = fulfillmentType === 'delivery';
+  const effectiveFulfillmentType: FulfillmentType = requestedDelivery ? 'delivery' : 'pickup';
+  const deliveryAddress = requestedDelivery ? String(rawDeliveryAddress || '').trim().slice(0, 300) : '';
   const effectivePaymentMethod: 'apple_pay' | 'credit_card' | 'pickup_cash' =
     isOnlinePaymentsEnabled() && (paymentMethod === 'apple_pay' || paymentMethod === 'credit_card')
       ? paymentMethod
@@ -1084,6 +1112,23 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     };
   }
 
+  // Validate optional restaurant-own delivery settings
+  const merchantDeliveryCfg = await getMerchantDeliverySettings(merchantId);
+  if (effectiveFulfillmentType === 'delivery') {
+    if (!merchantDeliveryCfg.offersDelivery) {
+      return {
+        success: false,
+        error: 'DELIVERY_NOT_OFFERED: هذا المطعم لا يقدم خدمة التوصيل حالياً — الطلب متاح للاستلام من المطعم فقط.',
+      };
+    }
+    if (!deliveryAddress || deliveryAddress.length < 4) {
+      return {
+        success: false,
+        error: 'DELIVERY_ADDRESS_REQUIRED: يرجى إدخال عنوان التوصيل لإتمام طلب التوصيل.',
+      };
+    }
+  }
+
   const orderId = `FLS-ORD-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const invoiceNumber = getNextSequentialInvoiceNumber();
   const rawPickupCode = String(crypto.randomInt(100000, 1000000));
@@ -1116,6 +1161,7 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     let resolvedActive = false;
     let hasFirestoreDoc = false;
 
+    let resolvedDeliveryAllowed = true;
     try {
       const itemSnap = await adminDb.collection('surplus_items').doc(itemId).get();
       if (itemSnap.exists) {
@@ -1126,6 +1172,9 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
         resolvedTitleEn = fsData.titleEn;
         resolvedStock = fsData.stockRemaining;
         resolvedActive = fsData.status === 'active';
+        if (fsData.deliveryAvailable === false) {
+          resolvedDeliveryAllowed = false;
+        }
       }
     } catch {
       // Firestore Admin unavailable locally; fall back to authoritative server catalog
@@ -1145,6 +1194,9 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
           ? inMemoryStockOverrides.get(itemId)!
           : restDoc.item.stockRemaining;
         resolvedActive = restDoc.status === 'active' && resolvedStock > 0;
+        if (restDoc.item.deliveryAvailable === false) {
+          resolvedDeliveryAllowed = false;
+        }
       }
     }
 
@@ -1164,6 +1216,16 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
         ? inMemoryStockOverrides.get(itemId)!
         : catalogItem.stockRemaining;
       resolvedActive = resolvedStock > 0;
+      if (catalogItem.deliveryAvailable === false) {
+        resolvedDeliveryAllowed = false;
+      }
+    }
+
+    if (effectiveFulfillmentType === 'delivery' && !resolvedDeliveryAllowed) {
+      return {
+        success: false,
+        error: `ITEM_PICKUP_ONLY: الصنف (${resolvedTitleAr}) متاح للاستلام من المطعم فقط ولا يدعم التوصيل.`,
+      };
     }
 
     if (!primaryItem && catalogItem) {
@@ -1205,11 +1267,23 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     });
   }
 
-  // Self-pickup only (0 delivery fee) + Fixed immutable 1.50 AED (150 fils) per item blended into customer display price
-  const deliveryFeeFils = 0;
+  // Restaurant-own delivery fee (only if customer chose delivery & merchant offers it)
+  if (
+    effectiveFulfillmentType === 'delivery' &&
+    merchantDeliveryCfg.minDeliveryOrderFils > 0 &&
+    subtotalFils < merchantDeliveryCfg.minDeliveryOrderFils
+  ) {
+    return {
+      success: false,
+      error: `MIN_DELIVERY_ORDER: الحد الأدنى للتوصيل من هذا المطعم هو ${filsToAed(merchantDeliveryCfg.minDeliveryOrderFils).toFixed(2)} د.إ.`,
+    };
+  }
+  const deliveryFeeFils =
+    effectiveFulfillmentType === 'delivery' ? merchantDeliveryCfg.deliveryFeeFils : 0;
   const serviceFeeFils = CUSTOMER_SERVICE_FEE_FILS * Math.max(1, totalQuantity);
   const commissionPercent = getMerchantCommissionPercent(merchantId);
   const subscriptionTierAtOrder = getMerchantSubscriptionTier(merchantId);
+  // IMPORTANT: Commission applies strictly on FOOD SUBTOTAL ONLY (never on delivery fee)
   const platformCommissionFils = Math.round((subtotalFils * commissionPercent) / 100);
   const merchantEarningsFils = subtotalFils - platformCommissionFils;
 
@@ -1232,14 +1306,13 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     actuallyRedeemedPoints = redemption.pointsRedeemed;
   }
 
-  const totalFils = Math.max(0, subtotalFils + serviceFeeFils - pointsDiscountFils);
-  const vatFils = calculateIncludedVatFils(totalFils);
+  const totalFils = Math.max(0, subtotalFils + serviceFeeFils + deliveryFeeFils - pointsDiscountFils);
   // Consistent 6-digit pickup code across server, customer receipt, and restaurant dashboard
   const orderCode = rawPickupCode;
   const resolvedPaymentStatus =
     effectivePaymentMethod === 'pickup_cash' ? 'pending_cash' : paymentStatus || 'paid';
 
-  // Record in Firestore-backed transaction_ledger (0.00 AED customer service fee)
+  // Record in Firestore-backed transaction_ledger (commission on food subtotal only)
   calculateOrderFinancials({
     orderId,
     customerId,
@@ -1247,7 +1320,7 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     merchantName: primaryItem?.merchant?.nameAr || primaryItem?.merchant?.name || merchantId,
     subtotalFils,
     serviceFeeFils,
-    deliveryFeeFils: 0,
+    deliveryFeeFils,
     pointsDiscountFils,
     commissionRatePercent: commissionPercent,
     paymentMethod: effectivePaymentMethod,
@@ -1270,10 +1343,9 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     merchantId,
     subtotalFils,
     serviceFeeFils,
-    deliveryFeeFils: 0,
+    deliveryFeeFils,
     pointsDiscountFils,
     pointsRedeemed: actuallyRedeemedPoints,
-    vatFils,
     totalFils,
     commissionPercentAtOrder: commissionPercent,
     platformCommissionFils,
@@ -1283,7 +1355,12 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     paymentMethod: effectivePaymentMethod,
     paymentStatus: resolvedPaymentStatus,
     paymentTransactionId: isOnlinePaymentsEnabled() ? paymentTransactionId : undefined,
-    paymentGateway: effectivePaymentMethod === 'pickup_cash' ? 'Pay at Restaurant' : paymentGateway,
+    paymentGateway:
+      effectivePaymentMethod === 'pickup_cash'
+        ? effectiveFulfillmentType === 'delivery'
+          ? 'Pay Restaurant on Delivery'
+          : 'Pay at Restaurant'
+        : paymentGateway,
     status: 'placed',
     workflowStatus: 'placed',
     quantity: totalQuantity,
@@ -1327,7 +1404,7 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
         itemSnapshot: primaryItem || createEmptyFallbackItem(merchantId),
         subtotalFils,
         serviceFeeFils,
-        deliveryFeeFils: 0,
+        deliveryFeeFils,
         commissionPercentAtOrder: commissionPercent,
         platformCommissionFils,
         merchantEarningsFils,
@@ -1335,7 +1412,6 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
         pointsRedeemed: actuallyRedeemedPoints,
         pointsDiscountFils,
         platformLoyaltyExpenseFils: pointsDiscountFils,
-        vatFils,
         totalFils,
         fulfillmentType: effectiveFulfillmentType,
         paymentMethod,
@@ -1379,9 +1455,8 @@ export async function createOrderAtomic(params: CreateOrderParams): Promise<Crea
     code: orderCode,
     pickupCode: rawPickupCode,
     totalFils,
-    vatFils,
     serviceFeeFils,
-    deliveryFeeFils: 0,
+    deliveryFeeFils,
     subtotalFils,
     pointsRedeemed: actuallyRedeemedPoints,
     pointsDiscountFils,

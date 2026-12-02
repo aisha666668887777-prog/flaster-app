@@ -99,9 +99,10 @@
         "subscriptionTierAtOrder": { "type": "string", "enum": ["normal", "pro", "max", "custom"] },
         "status": {
           "type": "string",
-          "enum": ["placed", "accepted", "preparing", "ready", "picked_up", "delivered", "completed", "cancelled"]
+          "enum": ["placed", "accepted", "preparing", "ready", "out_for_delivery", "picked_up", "delivered", "completed", "cancelled"]
         },
         "fulfillmentType": { "type": "string", "enum": ["pickup", "delivery"] },
+        "acceptedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -125,6 +126,7 @@
         "allergens": { "type": "string", "maxLength": 500 },
         "ingredients": { "type": "string", "maxLength": 1000 },
         "offerType": { "type": "string", "enum": ["surplus", "discounted"] },
+        "deliveryAvailable": { "type": "boolean" },
         "status": { "type": "string", "enum": ["active", "sold_out", "paused", "expired"] },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -144,6 +146,9 @@
         "neighborhoodAr": { "type": "string", "maxLength": 120 },
         "isOpen": { "type": "boolean" },
         "offersDelivery": { "type": "boolean" },
+        "deliveryFeeFils": { "type": "number" },
+        "minDeliveryOrderFils": { "type": "number" },
+        "acceptsCardAtRestaurant": { "type": "boolean" },
         "isVerified": { "type": "boolean" },
         "isSpotlight": { "type": "boolean" },
         "activeListingsCount": { "type": "number" },
@@ -207,8 +212,11 @@
       "properties": {
         "businessName": { "type": "string", "maxLength": 120 },
         "trn": { "type": "string", "maxLength": 32 },
+        "vatEnabled": { "type": "boolean" },
         "supportPhoneE164": { "type": "string", "maxLength": 32 },
         "defaultCommissionPercent": { "type": "number" },
+        "welcomeBonusPoints": { "type": "number" },
+        "pointsPerAed": { "type": "number" },
         "sequentialInvoiceCounter": { "type": "number" },
         "subscriptionPlans": { "type": "object" },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -349,6 +357,49 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "month", "merchantId", "status", "ordersCount", "grossSalesFils", "commissionRatePercent", "grossCommissionFils", "pointsDiscountFils", "netAmountDueFils", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AnalyticsDaily": {
+      "title": "Daily Aggregated Analytics Counter",
+      "description": "Privacy-safe daily aggregated usage counters (no emails, no phones, no fingerprinting); server-written and admin-read only",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "maxLength": 16 },
+        "events": { "type": "object" },
+        "uniqueVisitorsCount": { "type": "number" },
+        "restaurants": { "type": "object" },
+        "items": { "type": "object" },
+        "searches": { "type": "object" },
+        "zeroResultSearches": { "type": "object" },
+        "hours": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["date", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "Admin Action Audit Log",
+      "description": "Server-written audit log of admin point adjustments and sensitive actions; readable only by admins",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 64 },
+        "adminEmail": { "type": "string", "maxLength": 200 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "action", "adminEmail", "createdAt"]
+    },
+    "MerchantLoginAttempt": {
+      "title": "Server-Only Merchant Login Lockout State",
+      "description": "Persists failed restaurant PIN login attempt counters and lockout expiry timestamps across server restarts; strictly server-only",
+      "type": "object",
+      "properties": {
+        "merchantId": { "type": "string", "maxLength": 128 },
+        "failedAttempts": { "type": "number" },
+        "lockedUntil": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["merchantId", "failedAttempts", "updatedAt"]
     }
   },
   "firestore": {
@@ -419,6 +470,18 @@
     "/monthly_invoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/MonthlyInvoice" },
       "description": "Monthly restaurant commission invoice records managed by Admins and readable by owning Merchant"
+    },
+    "/analytics_daily/{dateId}": {
+      "schema": { "$ref": "#/entities/AnalyticsDaily" },
+      "description": "Server-written daily aggregated anonymous usage analytics readable strictly by Admins"
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Server-written audit trail of admin actions readable strictly by Admins"
+    },
+    "/merchant_login_attempts/{docId}": {
+      "schema": { "$ref": "#/entities/MerchantLoginAttempt" },
+      "description": "Server-only restaurant login brute-force lockout counters; client read/write strictly denied"
     }
   }
 }

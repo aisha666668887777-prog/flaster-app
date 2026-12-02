@@ -9,7 +9,6 @@ import type { AddressInfo } from 'node:net';
 import {
   aedToFils,
   filsToAed,
-  calculateIncludedVatFils,
   validateCommissionRate,
   formatSequentialInvoiceNumber,
 } from '../config/platformConfig.ts';
@@ -57,15 +56,12 @@ async function runTests() {
   process.env.ZIINA_TEST_MODE = 'true';
 
   // -------------------------------------------------------------------------
-  // 1. MONEY (INTEGER FILS) & 5% INCLUDED VAT TESTS
+  // 1. MONEY (INTEGER FILS) & COMMISSION SPLIT TESTS
   // -------------------------------------------------------------------------
-  console.log('1) Testing Integer Fils & 5% Included VAT Calculation...');
+  console.log('1) Testing Integer Fils & Commission Split Calculation...');
   assert.equal(aedToFils(45), 4500, '45 AED should equal 4500 fils');
   assert.equal(aedToFils(19.99), 1999, '19.99 AED should equal 1999 fils');
   assert.equal(filsToAed(4500), 45, '4500 fils should equal 45 AED');
-
-  const vatOn105Aed = calculateIncludedVatFils(10500, 5);
-  assert.equal(vatOn105Aed, 500, 'VAT on 10500 fils (5% inclusive) must be 500 fils (total * 5 / 105)');
 
   const split = calculateOrderFinancials({
     orderId: 'ORD-TEST-105',
@@ -75,14 +71,13 @@ async function runTests() {
     pointsDiscountFils: 0,
     commissionRatePercent: 15,
   });
-  assert.equal(split.vatFils, 500, 'Order split VAT on 10500 fils must be 500 fils');
   assert.equal(split.totalCustomerPaidFils, 10500, 'Order split totalCustomerPaidFils must be 10500 fils');
   assert.equal(split.platformCommissionFils, 1575, '15% commission on 10500 fils must be 1575 fils');
   assert.equal(split.merchantNetPayoutFils, 8925, 'Merchant net payout on 10500 fils must be 8925 fils');
 
   const invNo = formatSequentialInvoiceNumber(42, new Date('2026-05-01T00:00:00Z'));
   assert.equal(invNo, 'INV-2026-00042', 'Sequential invoice format should be INV-YYYY-XXXXX');
-  console.log('   [PASS] Integer Fils & 5% Included VAT tests passed.\n');
+  console.log('   [PASS] Integer Fils & Commission Split tests passed.\n');
 
   // -------------------------------------------------------------------------
   // 2. COMMISSION VALIDATION & AUDIT LOG TESTS

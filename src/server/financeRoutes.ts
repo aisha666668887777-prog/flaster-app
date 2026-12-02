@@ -6,7 +6,7 @@ import {
   updateMerchantCommissionRate,
   updateMerchantSubscriptionTier,
   updateMerchantOpenStatus,
-  updateMerchantDeliveryStatus,
+  updateMerchantDeliverySettings,
   getCommissionAuditLogs,
   getPlatformSettings,
   updatePlatformSettings,
@@ -171,9 +171,10 @@ router.get('/settings', (_req, res) => {
 router.post('/settings', requireAdminAuth, async (req, res) => {
   try {
     const {
-      trn,
       supportPhoneE164,
       defaultCommissionPercent,
+      welcomeBonusPoints,
+      pointsPerAed,
       businessName,
       businessNameEn,
       businessNameAr,
@@ -183,10 +184,11 @@ router.post('/settings', requireAdminAuth, async (req, res) => {
     const caller = (req as express.Request & { caller?: { email?: string; uid?: string } }).caller;
     const result = await updatePlatformSettings(
       {
-        trn,
         supportPhoneE164,
         defaultCommissionPercent:
           defaultCommissionPercent !== undefined ? Number(defaultCommissionPercent) : undefined,
+        ...(welcomeBonusPoints !== undefined ? { welcomeBonusPoints: Number(welcomeBonusPoints) } : {}),
+        ...(pointsPerAed !== undefined ? { pointsPerAed: Number(pointsPerAed) } : {}),
         businessName,
         businessNameEn,
         businessNameAr,
@@ -263,13 +265,46 @@ router.post('/merchants/:merchantId/open-status', requireMerchantOrAdminAuth, as
 });
 
 /**
- * 10. POST /api/finance/merchants/:merchantId/delivery-status (Disabled — delivery removed)
+ * 10. POST /api/finance/merchants/:merchantId/delivery-settings (Owning Merchant or Admin)
+ * Configures optional restaurant-own delivery (NO Jeebly, NO platform online payment).
+ * Delivery is handled directly by the restaurant; customer pays restaurant on delivery.
+ */
+router.post('/merchants/:merchantId/delivery-settings', requireMerchantOrAdminAuth, async (req, res) => {
+  try {
+    const { merchantId } = req.params;
+    const caller = (req as express.Request & { caller?: { role: string; merchantId?: string } }).caller;
+    if (caller?.role === 'merchant') {
+      if (!caller.merchantId || caller.merchantId !== merchantId) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: لا يمكنك تعديل إعدادات التوصيل لمطعم آخر',
+        });
+      }
+    }
+    const { offersDelivery, deliveryFeeFils, minDeliveryOrderFils, acceptsCardAtRestaurant } =
+      req.body || {};
+    const result = await updateMerchantDeliverySettings({
+      merchantId: caller?.role === 'merchant' ? caller.merchantId! : merchantId,
+      offersDelivery: Boolean(offersDelivery),
+      deliveryFeeFils: typeof deliveryFeeFils === 'number' ? deliveryFeeFils : 0,
+      minDeliveryOrderFils: typeof minDeliveryOrderFils === 'number' ? minDeliveryOrderFils : 0,
+      acceptsCardAtRestaurant: acceptsCardAtRestaurant !== false,
+    });
+    return res.status(result.success ? 200 : 400).json(result);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    return res.status(500).json({ success: false, error: errorMsg });
+  }
+});
+
+/**
+ * 10b. Legacy /delivery-status route (410 Gone — use /delivery-settings instead)
  */
 router.post('/merchants/:merchantId/delivery-status', (_req, res) => {
   return res.status(410).json({
     success: false,
     enabled: false,
-    error: 'Delivery is not enabled. All orders are collected directly at the restaurant.',
+    error: 'Legacy Jeebly delivery toggle is removed. Use /delivery-settings for restaurant-own delivery.',
   });
 });
 

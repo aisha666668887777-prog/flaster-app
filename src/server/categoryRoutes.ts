@@ -1,5 +1,6 @@
 import express from 'express';
 import { getAllCategories, getActiveCategories, getCategoryById, addOrUpdateCategory } from './categoryService.ts';
+import { requireAdminAuth } from './adminAuth.ts';
 
 const router = express.Router();
 
@@ -37,7 +38,7 @@ router.get('/:id', (req, res) => {
  * 4. POST /api/categories
  * Admin endpoint to dynamically create or update a business category
  */
-router.post('/', (req, res) => {
+router.post('/', requireAdminAuth, (req, res) => {
   const { id, name, nameAr, descriptionEn, descriptionAr, icon, displayOrder, isActive, merchantCount } = req.body;
 
   if (!id || !name || !nameAr) {

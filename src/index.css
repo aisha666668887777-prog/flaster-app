@@ -180,3 +180,8 @@ body {
 .pwa-touch-btn > svg {
   pointer-events: none;
 }
+
+.pwa-safe-bottom {
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom, 0px));
+}
+

@@ -29,7 +29,6 @@ export interface SubmitOrderResponse {
   code?: string;
   pickupCode?: string;
   totalFils?: number;
-  vatFils?: number;
   serviceFeeFils?: number;
   deliveryFeeFils?: number;
   subtotalFils?: number;

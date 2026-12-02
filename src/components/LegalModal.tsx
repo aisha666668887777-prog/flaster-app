@@ -102,9 +102,10 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 border border-[#CBD5E1] text-[#0F172A] flex items-center justify-center transition-all cursor-pointer"
+            aria-label={isArabic ? 'إغلاق' : 'Close'}
+            className="min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 border border-[#CBD5E1] text-[#0F172A] flex items-center justify-center transition-all cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -183,8 +184,8 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </h4>
                 <p>
                   {isArabic
-                    ? 'توفر منصة فلاستر (Flaster) وسيطاً رقمياً يربط بين المتاجر والمخابز والمطاعم والأسواق والمشاريع المنزلية المرخصة، وبين الزبائن الراغبين في إنقاذ الأغذية الفائضة بأسعار مخفضة تصل إلى 70%. الأسعار المعروضة شاملة ضريبة القيمة المضافة 5% (VAT = الإجمالي × 5 / 105).'
-                    : 'Flaster connects licensed food merchants, bakeries, supermarkets, and home kitchens with consumers to rescue fresh daily surplus at discounts up to 70%. Displayed prices include 5% UAE VAT (VAT = Total × 5 / 105).'}
+                    ? 'توفر منصة فلاستر (Flaster) وسيطاً رقمياً يربط بين المتاجر والمخابز والمطاعم والأسواق والمشاريع المنزلية المرخصة، وبين الزبائن الراغبين في إنقاذ الأغذية الفائضة بأسعار مخفضة تصل إلى 70%. يتم الدفع مباشرة عند المطعم أو عند التوصيل في حال توفير المطعم لخدمة التوصيل الخاصة به.'
+                    : 'Flaster connects licensed food merchants, bakeries, supermarkets, and home kitchens with consumers to rescue fresh daily surplus at discounts up to 70%. Orders are paid directly at the restaurant or upon restaurant-operated delivery.'}
                 </p>
               </section>
             </div>
@@ -232,8 +233,19 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 </h4>
                 <p>
                   {isArabic
-                    ? 'عند تأكيد طلبك، نشارك اسمك ورقم هاتفك وتفاصيل الطلب مع المطعم الذي طلبت منه فقط لإتمام تجهيز الطلب والتواصل معك عند الضرورة.'
-                    : 'When you place an order, we share your name, phone number, and order details strictly with the restaurant you ordered from so they can prepare your order and contact you if needed.'}
+                    ? 'عند تأكيد طلبك، نشارك اسمك ورقم هاتفك وتفاصيل الطلب (وعنوان التوصيل في حال اختيارك توصيل المطعم) مع المطعم الذي طلبت منه فقط لإتمام تجهيز الطلب والتواصل معك عند الضرورة.'
+                    : 'When you place an order, we share your name, phone number, and order details (plus your delivery address if you select restaurant delivery) strictly with the restaurant you ordered from so they can prepare your order and contact you if needed.'}
+                </p>
+              </section>
+
+              <section className="space-y-1.5">
+                <h4 className="font-bold text-sm text-[#0F172A]">
+                  {isArabic ? '4. ملفات تعريف الارتباط وإحصائيات الاستخدام المجمّعة' : '4. Cookies & Anonymous Usage Statistics'}
+                </h4>
+                <p>
+                  {isArabic
+                    ? 'نستخدم ملفات تعريف الارتباط الأساسية للحفاظ على تسجيل دخولك وسلتك، ونجمع إحصائيات استخدام مجمّعة ومجهولة الهوية (مثل عدد الزيارات ومشاهدات المطاعم وعمليات البحث وإتمام الطلبات، بالإضافة إلى Google Analytics) لتحسين الخدمة. لا نقوم بتخزين بريدك الإلكتروني أو رقم هاتفك أو بصمة جهازك ضمن تقارير التحليلات.'
+                    : 'We use essential cookies and local storage to keep you signed in and preserve your cart, and we collect aggregated, anonymous usage statistics (such as visits, restaurant views, search terms, and completed orders, alongside Google Analytics) to improve Flaster. We do not store your email address, phone number, or device fingerprint in analytics records.'}
                 </p>
               </section>
             </div>
@@ -416,15 +428,15 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="p-4 sm:px-6 bg-[#FAF8F5] border-t border-[#EAE4DC] flex items-center justify-between">
+        {/* Footer with Safe Area Bottom Padding */}
+        <div className="p-4 sm:px-6 pwa-safe-bottom bg-[#FAF8F5] border-t border-[#EAE4DC] flex items-center justify-between">
           <span className="text-[11px] text-[#64748B]">
-            {isArabic ? 'تاريخ آخر تحديث: نوفمبر 2026' : 'Last updated: November 2026'}
+            {isArabic ? 'تاريخ آخر تحديث: ديسمبر 2026' : 'Last updated: December 2026'}
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold transition-all cursor-pointer"
+            className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-bold transition-all cursor-pointer"
           >
             {isArabic ? 'موافق وإغلاق' : 'Acknowledge & Close'}
           </button>

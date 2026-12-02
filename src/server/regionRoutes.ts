@@ -1,5 +1,6 @@
 import express from 'express';
 import { getAllRegions, getActiveRegions, getRegionById, addOrUpdateRegion } from './regionService.ts';
+import { requireAdminAuth } from './adminAuth.ts';
 
 const router = express.Router();
 
@@ -37,7 +38,7 @@ router.get('/:id', (req, res) => {
  * 4. POST /api/regions
  * Admin endpoint to dynamically add or update a region
  */
-router.post('/', (req, res) => {
+router.post('/', requireAdminAuth, (req, res) => {
   const { id, name, nameAr, city, cityAr, isPilotActive, activeMerchantsCount, deliveryAvailable, pickupAvailable, coordinates, displayOrder } = req.body;
 
   if (!id || !name || !nameAr) {

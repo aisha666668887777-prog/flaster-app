@@ -41,13 +41,39 @@ export function isValidTransition(currentStatus: string, newStatus: string): boo
   const next = newStatus.toLowerCase();
 
   if (curr === 'placed' || curr === 'pending' || curr === 'new') {
-    return next === 'accepted' || next === 'ready' || next === 'completed' || next === 'collected' || next === 'cancelled';
+    return (
+      next === 'accepted' ||
+      next === 'preparing' ||
+      next === 'ready' ||
+      next === 'out_for_delivery' ||
+      next === 'completed' ||
+      next === 'collected' ||
+      next === 'cancelled'
+    );
   }
-  if (curr === 'accepted' || curr === 'preparing') {
-    return next === 'ready' || next === 'ready_for_pickup' || next === 'completed' || next === 'collected' || next === 'cancelled';
+  if (curr === 'accepted') {
+    return (
+      next === 'preparing' ||
+      next === 'ready' ||
+      next === 'ready_for_pickup' ||
+      next === 'out_for_delivery' ||
+      next === 'completed' ||
+      next === 'collected' ||
+      next === 'cancelled'
+    );
   }
-  if (curr === 'ready' || curr === 'ready_for_pickup' || curr === 'picked_up') {
-    return next === 'completed' || next === 'collected' || next === 'cancelled';
+  if (curr === 'preparing') {
+    return (
+      next === 'ready' ||
+      next === 'ready_for_pickup' ||
+      next === 'out_for_delivery' ||
+      next === 'completed' ||
+      next === 'collected' ||
+      next === 'cancelled'
+    );
+  }
+  if (curr === 'ready' || curr === 'ready_for_pickup' || curr === 'out_for_delivery' || curr === 'picked_up') {
+    return next === 'out_for_delivery' || next === 'completed' || next === 'collected' || next === 'cancelled';
   }
   return false; // completed / collected / cancelled are terminal
 }
@@ -313,9 +339,12 @@ router.post('/create', async (req, res) => {
       quantity: Number(it?.quantity || 0),
     }));
 
-    // Delivery and online payments are disabled: strictly restaurant collection + pay at restaurant
-    const resolvedFulfillmentType = 'pickup' as const;
-    const resolvedDeliveryAddress = '';
+    // Optional restaurant-own delivery (validated strictly inside createOrderAtomic against merchant & item flags)
+    const resolvedFulfillmentType = fulfillmentType === 'delivery' ? ('delivery' as const) : ('pickup' as const);
+    const resolvedDeliveryAddress =
+      resolvedFulfillmentType === 'delivery' && typeof deliveryAddress === 'string'
+        ? deliveryAddress.trim().slice(0, 300)
+        : '';
     const resolvedPaymentMethod =
       isOnlinePaymentsEnabled() && (paymentMethod === 'apple_pay' || paymentMethod === 'credit_card')
         ? paymentMethod
@@ -332,7 +361,12 @@ router.post('/create', async (req, res) => {
       paymentMethod: resolvedPaymentMethod,
       paymentStatus: resolvedPaymentMethod === 'pickup_cash' ? 'pending_cash' : paymentStatus,
       paymentTransactionId: isOnlinePaymentsEnabled() ? paymentTransactionId : undefined,
-      paymentGateway: resolvedPaymentMethod === 'pickup_cash' ? 'Pay at Restaurant' : paymentGateway,
+      paymentGateway:
+        resolvedPaymentMethod === 'pickup_cash'
+          ? resolvedFulfillmentType === 'delivery'
+            ? 'Pay Restaurant on Delivery'
+            : 'Pay at Restaurant'
+          : paymentGateway,
       idempotencyKey: key,
       pointsToRedeem: typeof pointsToRedeem === 'number' ? pointsToRedeem : 0,
     });
@@ -431,7 +465,7 @@ router.post('/refund', async (req, res) => {
     if (!orderId || typeof orderId !== 'string') {
       return res.status(400).json({
         success: false,
-        error: 'رقم الطلب (orderId) مطلوب لإجراء الاسترداد / orderId is required',
+        error: 'رقم الطلب (orderId) مطلوب لإلغاء الطلب / orderId is required',
       });
     }
 
@@ -456,7 +490,7 @@ router.post('/refund', async (req, res) => {
         return res.status(403).json({
           success: false,
           refundStatus: 'rejected',
-          error: 'Forbidden: لا يمكنك طلب استرداد لطلب لا يخص حسابك.',
+          error: 'Forbidden: لا يمكنك إلغاء طلب لا يخص حسابك.',
         });
       }
     }
@@ -719,6 +753,9 @@ router.post('/update-status', requireMerchantOrAdminAuth, async (req, res) => {
 
     cached.status = normalizedWorkflow;
     cached.workflowStatus = normalizedWorkflow;
+    if (normalizedWorkflow === 'accepted' && !cached.acceptedAt) {
+      cached.acceptedAt = nowIso;
+    }
     cached.updatedAt = nowIso;
     registerOrderInServerCache(cached);
 
@@ -744,6 +781,7 @@ router.post('/update-status', requireMerchantOrAdminAuth, async (req, res) => {
         {
           status: normalizedWorkflow,
           workflowStatus: normalizedWorkflow,
+          ...(normalizedWorkflow === 'accepted' && cached.acceptedAt ? { acceptedAt: cached.acceptedAt } : {}),
           ...(normalizedWorkflow === 'completed' ? { completedAt: nowIso } : {}),
           ...(merchantNotes ? { merchantNotes: String(merchantNotes).slice(0, 300) } : {}),
           ...(cancellationReason ? { cancellationReason: String(cancellationReason).slice(0, 300) } : {}),

@@ -1,6 +1,6 @@
 /**
  * Flaster • SMART SAVING. LESS WASTE.
- * Financial Accounting, Commissions (0-50% Validated + Audit Log), Integer Fils & VAT (5/105)
+ * Financial Accounting, Commissions (0-100% Validated + Audit Log), and Integer Fils Ledger
  */
 
 import { adminDb } from './adminAuth.ts';
@@ -11,7 +11,6 @@ import {
   type PlatformSettings,
   type SubscriptionPlansConfig,
   type SubscriptionTierId,
-  calculateIncludedVatFils,
   filsToAed,
   formatSequentialInvoiceNumber,
   resolveEffectiveMerchantCommission,
@@ -38,7 +37,6 @@ export interface TransactionFinancialBreakdown {
   subtotalFils: number;
   serviceFeeFils: number;
   deliveryFeeFils: number;
-  vatFils: number; // Included 5% VAT = Math.round(totalCustomerPaidFils * 5 / 105)
   totalCustomerPaidFils: number;
   commissionRatePercent: number;
   platformCommissionFils: number;
@@ -154,12 +152,19 @@ void (async () => {
         businessName: typeof data.businessName === 'string' ? data.businessName : currentPlatformSettings.businessName,
         businessNameEn: typeof data.businessNameEn === 'string' ? data.businessNameEn : currentPlatformSettings.businessNameEn,
         businessNameAr: typeof data.businessNameAr === 'string' ? data.businessNameAr : currentPlatformSettings.businessNameAr,
-        trn: typeof data.trn === 'string' ? data.trn : currentPlatformSettings.trn,
         supportPhoneE164: typeof data.supportPhoneE164 === 'string' ? data.supportPhoneE164 : currentPlatformSettings.supportPhoneE164,
         defaultCommissionPercent:
           typeof data.defaultCommissionPercent === 'number'
             ? data.defaultCommissionPercent
             : currentPlatformSettings.defaultCommissionPercent,
+        welcomeBonusPoints:
+          typeof data.welcomeBonusPoints === 'number'
+            ? Math.max(0, Math.round(data.welcomeBonusPoints))
+            : currentPlatformSettings.welcomeBonusPoints,
+        pointsPerAed:
+          typeof data.pointsPerAed === 'number'
+            ? Math.max(1, Math.round(data.pointsPerAed))
+            : currentPlatformSettings.pointsPerAed,
         sequentialInvoiceCounter:
           typeof data.sequentialInvoiceCounter === 'number'
             ? data.sequentialInvoiceCounter
@@ -228,6 +233,10 @@ void (async () => {
             priv.subscriptionPaymentProvider ?? pub.subscriptionPaymentProvider,
           isOpen: pub.isOpen !== false,
           offersDelivery: Boolean(pub.offersDelivery ?? false),
+          deliveryFeeFils: typeof pub.deliveryFeeFils === 'number' ? Math.max(0, Math.round(pub.deliveryFeeFils)) : 0,
+          minDeliveryOrderFils:
+            typeof pub.minDeliveryOrderFils === 'number' ? Math.max(0, Math.round(pub.minDeliveryOrderFils)) : 0,
+          acceptsCardAtRestaurant: pub.acceptsCardAtRestaurant !== false,
           isVerified: Boolean(pub.isVerified ?? true),
           isSpotlight: Boolean(
             pub.isSpotlight ?? (resolvedTier === 'max' && !resolvedDisabled)
@@ -283,8 +292,7 @@ void (async () => {
             merchantName: d.merchantName,
             subtotalFils: Math.round(d.subtotalFils || 0),
             serviceFeeFils: Math.round(d.serviceFeeFils || 0),
-            deliveryFeeFils: 0,
-            vatFils: Math.round(d.vatFils || 0),
+            deliveryFeeFils: Math.round(d.deliveryFeeFils || 0),
             totalCustomerPaidFils: Math.round(d.totalCustomerPaidFils || 0),
             commissionRatePercent: Number(d.commissionRatePercent ?? currentPlatformSettings.defaultCommissionPercent),
             platformCommissionFils: Math.round(d.platformCommissionFils || 0),
@@ -364,7 +372,14 @@ export async function updatePlatformSettings(
     ...currentPlatformSettings,
     ...updates,
     ...(validatedPlans ? { subscriptionPlans: validatedPlans } : {}),
-    trn: typeof updates.trn === 'string' ? updates.trn.trim().slice(0, 32) : currentPlatformSettings.trn,
+    welcomeBonusPoints:
+      typeof updates.welcomeBonusPoints === 'number' && Number.isFinite(updates.welcomeBonusPoints)
+        ? Math.max(0, Math.min(10000, Math.round(updates.welcomeBonusPoints)))
+        : currentPlatformSettings.welcomeBonusPoints,
+    pointsPerAed:
+      typeof updates.pointsPerAed === 'number' && Number.isFinite(updates.pointsPerAed)
+        ? Math.max(1, Math.min(1000, Math.round(updates.pointsPerAed)))
+        : currentPlatformSettings.pointsPerAed,
     supportPhoneE164:
       typeof updates.supportPhoneE164 === 'string'
         ? updates.supportPhoneE164.replace(/\s+/g, '')
@@ -506,6 +521,18 @@ export async function getMerchantPartnerById(merchantId: string): Promise<Mercha
         neighborhoodAr: pub.neighborhoodAr || cached?.neighborhoodAr || 'رأس الخيمة',
         isOpen: pub.isOpen !== undefined ? pub.isOpen !== false : (cached?.isOpen !== false),
         offersDelivery: Boolean(pub.offersDelivery ?? cached?.offersDelivery ?? false),
+        deliveryFeeFils:
+          typeof pub.deliveryFeeFils === 'number'
+            ? Math.max(0, Math.round(pub.deliveryFeeFils))
+            : cached?.deliveryFeeFils ?? 0,
+        minDeliveryOrderFils:
+          typeof pub.minDeliveryOrderFils === 'number'
+            ? Math.max(0, Math.round(pub.minDeliveryOrderFils))
+            : cached?.minDeliveryOrderFils ?? 0,
+        acceptsCardAtRestaurant:
+          typeof pub.acceptsCardAtRestaurant === 'boolean'
+            ? pub.acceptsCardAtRestaurant
+            : cached?.acceptsCardAtRestaurant !== false,
         isVerified: Boolean(pub.isVerified ?? cached?.isVerified ?? true),
         isSpotlight: Boolean(
           pub.isSpotlight ??
@@ -1316,17 +1343,50 @@ export async function updateMerchantOpenStatus(params: {
   return { success: true, merchantId, isOpen: cleanOpen };
 }
 
-export async function updateMerchantDeliveryStatus(params: {
+export async function updateMerchantDeliverySettings(params: {
   merchantId: string;
   offersDelivery: boolean;
-}): Promise<{ success: boolean; merchantId: string; offersDelivery: boolean; error?: string }> {
-  const { merchantId, offersDelivery } = params;
-  if (!merchantId) return { success: false, merchantId: '', offersDelivery: false, error: 'merchantId is required' };
-  const cleanDelivery = Boolean(offersDelivery);
+  deliveryFeeFils?: number;
+  minDeliveryOrderFils?: number;
+  acceptsCardAtRestaurant?: boolean;
+}): Promise<{
+  success: boolean;
+  merchantId: string;
+  offersDelivery: boolean;
+  deliveryFeeFils: number;
+  minDeliveryOrderFils: number;
+  acceptsCardAtRestaurant: boolean;
+  error?: string;
+}> {
+  const { merchantId } = params;
+  if (!merchantId) {
+    return {
+      success: false,
+      merchantId: '',
+      offersDelivery: false,
+      deliveryFeeFils: 0,
+      minDeliveryOrderFils: 0,
+      acceptsCardAtRestaurant: true,
+      error: 'merchantId is required',
+    };
+  }
+  const cleanDelivery = Boolean(params.offersDelivery);
+  const cleanFeeFils = Math.max(0, Math.min(20000, Math.round(Number(params.deliveryFeeFils) || 0)));
+  const cleanMinOrderFils = Math.max(
+    0,
+    Math.min(100000, Math.round(Number(params.minDeliveryOrderFils) || 0))
+  );
+  const cleanAcceptsCard = params.acceptsCardAtRestaurant !== false;
 
   const existing = merchantCommissionsMap.get(merchantId);
   if (existing) {
-    merchantCommissionsMap.set(merchantId, { ...existing, offersDelivery: cleanDelivery });
+    merchantCommissionsMap.set(merchantId, {
+      ...existing,
+      offersDelivery: cleanDelivery,
+      deliveryFeeFils: cleanFeeFils,
+      minDeliveryOrderFils: cleanMinOrderFils,
+      acceptsCardAtRestaurant: cleanAcceptsCard,
+    });
   } else {
     merchantCommissionsMap.set(merchantId, {
       id: merchantId,
@@ -1338,6 +1398,9 @@ export async function updateMerchantDeliveryStatus(params: {
       commissionPercent: currentPlatformSettings.defaultCommissionPercent,
       isOpen: true,
       offersDelivery: cleanDelivery,
+      deliveryFeeFils: cleanFeeFils,
+      minDeliveryOrderFils: cleanMinOrderFils,
+      acceptsCardAtRestaurant: cleanAcceptsCard,
       isVerified: true,
       totalSalesAed: 0,
       activeListingsCount: 0,
@@ -1349,6 +1412,9 @@ export async function updateMerchantDeliveryStatus(params: {
     await adminDb.collection('merchants').doc(merchantId).set(
       {
         offersDelivery: cleanDelivery,
+        deliveryFeeFils: cleanFeeFils,
+        minDeliveryOrderFils: cleanMinOrderFils,
+        acceptsCardAtRestaurant: cleanAcceptsCard,
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
@@ -1357,12 +1423,57 @@ export async function updateMerchantDeliveryStatus(params: {
     // Graceful local fallback
   }
 
-  return { success: true, merchantId, offersDelivery: cleanDelivery };
+  return {
+    success: true,
+    merchantId,
+    offersDelivery: cleanDelivery,
+    deliveryFeeFils: cleanFeeFils,
+    minDeliveryOrderFils: cleanMinOrderFils,
+    acceptsCardAtRestaurant: cleanAcceptsCard,
+  };
+}
+
+export async function getMerchantDeliverySettings(merchantId: string): Promise<{
+  offersDelivery: boolean;
+  deliveryFeeFils: number;
+  minDeliveryOrderFils: number;
+  acceptsCardAtRestaurant: boolean;
+}> {
+  const cached = merchantCommissionsMap.get(merchantId);
+  try {
+    const snap = await adminDb.collection('merchants').doc(merchantId).get();
+    if (snap.exists) {
+      const d = snap.data() as Record<string, unknown>;
+      return {
+        offersDelivery: Boolean(d.offersDelivery ?? cached?.offersDelivery ?? false),
+        deliveryFeeFils:
+          typeof d.deliveryFeeFils === 'number'
+            ? Math.max(0, Math.round(d.deliveryFeeFils))
+            : cached?.deliveryFeeFils ?? 0,
+        minDeliveryOrderFils:
+          typeof d.minDeliveryOrderFils === 'number'
+            ? Math.max(0, Math.round(d.minDeliveryOrderFils))
+            : cached?.minDeliveryOrderFils ?? 0,
+        acceptsCardAtRestaurant:
+          typeof d.acceptsCardAtRestaurant === 'boolean'
+            ? d.acceptsCardAtRestaurant
+            : cached?.acceptsCardAtRestaurant !== false,
+      };
+    }
+  } catch {
+    // Fallback to memory cache
+  }
+  return {
+    offersDelivery: Boolean(cached?.offersDelivery ?? false),
+    deliveryFeeFils: cached?.deliveryFeeFils ?? 0,
+    minDeliveryOrderFils: cached?.minDeliveryOrderFils ?? 0,
+    acceptsCardAtRestaurant: cached?.acceptsCardAtRestaurant !== false,
+  };
 }
 
 /**
- * Calculates exact integer Fils breakdown for any pay-at-restaurant order (5% included VAT = total * 5 / 105)
- * and persists it directly to Firestore /transaction_ledger/{orderId}.
+ * Calculates exact integer Fils breakdown for any pay-at-restaurant / restaurant-delivery order.
+ * Commission is calculated STRICTLY on food subtotal ONLY (never on restaurant delivery fee).
  */
 export function calculateOrderFinancials(params: {
   orderId: string;
@@ -1392,23 +1503,24 @@ export function calculateOrderFinancials(params: {
     typeof params.serviceFeeFils === 'number' && params.serviceFeeFils >= 0
       ? Math.round(params.serviceFeeFils)
       : CUSTOMER_SERVICE_FEE_FILS;
-  const deliveryFeeFils = 0;
+  const deliveryFeeFils =
+    typeof params.deliveryFeeFils === 'number' && params.deliveryFeeFils > 0
+      ? Math.round(params.deliveryFeeFils)
+      : 0;
+  // IMPORTANT: Flaster commission is charged strictly on food subtotal ONLY (never on delivery fee)
   const platformCommissionFils = Math.round((subtotalFils * rate) / 100);
   const merchantNetEarningsFils = Math.max(0, subtotalFils - platformCommissionFils);
   const pointsDiscountFils = Math.max(0, Math.round(params.pointsDiscountFils || 0));
   const totalCustomerPaidFils = Math.max(
     0,
-    subtotalFils + serviceFeeFils - pointsDiscountFils
+    subtotalFils + serviceFeeFils + deliveryFeeFils - pointsDiscountFils
   );
 
-  // Pay-at-restaurant settlement math:
-  // Restaurant collects totalCustomerPaidFils directly from customer.
+  // Pay-at-restaurant settlement math (delivery fee belongs 100% to the restaurant):
   // Net owed to Flaster = commission - pointsDiscount (if positive); if negative, Flaster owes restaurant the loyalty subsidy difference.
-  const merchantOwesPlatformFils = Math.max(0, totalCustomerPaidFils - merchantNetEarningsFils);
-  const platformOwesMerchantFils = Math.max(0, merchantNetEarningsFils - totalCustomerPaidFils);
+  const merchantOwesPlatformFils = Math.max(0, platformCommissionFils - pointsDiscountFils);
+  const platformOwesMerchantFils = Math.max(0, pointsDiscountFils - platformCommissionFils);
 
-  // Prices include 5% VAT -> VAT = total * 5 / 105
-  const vatFils = calculateIncludedVatFils(totalCustomerPaidFils);
   const nowIso = new Date().toISOString();
   const orderStatus = params.orderStatus || 'placed';
   const resolvedMerchantName =
@@ -1423,7 +1535,6 @@ export function calculateOrderFinancials(params: {
     subtotalFils,
     serviceFeeFils,
     deliveryFeeFils,
-    vatFils,
     totalCustomerPaidFils,
     commissionRatePercent: rate,
     platformCommissionFils,
@@ -1453,9 +1564,8 @@ export function calculateOrderFinancials(params: {
     merchantName: resolvedMerchantName,
     subtotalFils: record.subtotalFils,
     serviceFeeFils: record.serviceFeeFils,
-    deliveryFeeFils: 0,
+    deliveryFeeFils: record.deliveryFeeFils,
     pointsDiscountFils: record.pointsDiscountFils,
-    vatFils: record.vatFils,
     totalCustomerPaidFils: record.totalCustomerPaidFils,
     commissionRatePercent: record.commissionRatePercent,
     platformCommissionFils: record.platformCommissionFils,
@@ -1540,8 +1650,7 @@ export async function getTransactionLedgerSynced(
           merchantName: d.merchantName,
           subtotalFils: Math.round(d.subtotalFils || 0),
           serviceFeeFils: Math.round(d.serviceFeeFils || 0),
-          deliveryFeeFils: 0,
-          vatFils: Math.round(d.vatFils || 0),
+          deliveryFeeFils: Math.round(d.deliveryFeeFils || 0),
           totalCustomerPaidFils: Math.round(d.totalCustomerPaidFils || 0),
           commissionRatePercent: Number(d.commissionRatePercent ?? currentPlatformSettings.defaultCommissionPercent),
           platformCommissionFils: Math.round(d.platformCommissionFils || 0),
@@ -1711,7 +1820,6 @@ export function getPlatformFinancialSummary() {
   const totalOrdersCount = allEntries.length;
   const completedOrdersCount = completedEntries.length;
   const totalGmvFils = completedEntries.reduce((sum, t) => sum + t.subtotalFils, 0);
-  const totalVatFils = completedEntries.reduce((sum, t) => sum + t.vatFils, 0);
   const totalGrossCommissionFils = completedEntries.reduce(
     (sum, t) => sum + t.platformCommissionFils,
     0
@@ -1735,8 +1843,6 @@ export function getPlatformFinancialSummary() {
     completedOrdersCount,
     totalGmvFils,
     totalGmvAed: filsToAed(totalGmvFils),
-    totalVatFils,
-    totalVatAed: filsToAed(totalVatFils),
     totalServiceFeesFils: 0,
     totalServiceFeesAed: 0,
     totalPlatformCommissionFils: totalGrossCommissionFils,

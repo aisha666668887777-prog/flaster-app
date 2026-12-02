@@ -208,9 +208,9 @@ export const Header: React.FC<HeaderProps> = ({
             style={{ pointerEvents: 'auto' }}
             className="flex items-center justify-between h-16 sm:h-20 gap-1.5 sm:gap-3"
           >
-            {/* Start Cluster: Hamburger Menu (☰) + Official Flaster Brand & Clean Single-Color Slogan */}
+            {/* Start Cluster: Hamburger Menu (☰) + Official Flaster Brand */}
             <div style={{ pointerEvents: 'auto' }} className="flex items-center gap-2 sm:gap-3 min-w-0">
-              {/* Hamburger Button (☰) */}
+              {/* Hamburger Button (☰) — >=44x44px tap target */}
               <button
                 type="button"
                 {...bindTap(() => {
@@ -218,25 +218,25 @@ export const Header: React.FC<HeaderProps> = ({
                   setSidebarOpen((prev) => !prev);
                 })}
                 style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                className="pwa-touch-btn relative min-w-[42px] min-h-[42px] w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-[#FAF7F2] hover:bg-amber-50 active:bg-amber-100 border border-[#EAE4DC] text-[#1C1917] flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0 select-none"
+                className="pwa-touch-btn relative min-w-[44px] min-h-[44px] w-11 h-11 rounded-xl bg-[#FAF7F2] hover:bg-amber-50 active:bg-amber-100 border border-[#EAE4DC] text-[#1C1917] flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0 select-none"
                 aria-label={isArabic ? 'القائمة الجانبية' : 'Open Menu'}
                 aria-expanded={sidebarOpen}
                 title={isArabic ? 'القائمة الجانبية' : 'Menu'}
               >
                 <Menu className="w-5 h-5 sm:w-6 sm:h-6 text-[#DC2626] pointer-events-none" />
                 {activeOrdersCount > 0 && (
-                  <span className="md:hidden absolute -top-1 -end-1 w-4 h-4 rounded-full bg-[#DC2626] text-white text-[9px] font-bold flex items-center justify-center pointer-events-none">
+                  <span className="md:hidden absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center pointer-events-none">
                     {activeOrdersCount}
                   </span>
                 )}
               </button>
 
-              {/* Logo & Brand: Flaster with Single-Color Slogan underneath */}
+              {/* Logo & Brand: Flaster (subtitle hidden on narrow mobile for crisp non-overlapping top bar) */}
               <button
                 type="button"
                 {...bindTap(handleLogoClick)}
                 style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                className="pwa-touch-btn flex items-center gap-2 sm:gap-3 text-start group focus:outline-none cursor-pointer min-w-0 select-none"
+                className="pwa-touch-btn flex items-center gap-2 sm:gap-3 text-start group focus:outline-none cursor-pointer min-w-0 min-h-[44px] select-none"
                 title="Flaster"
               >
                 <div className="relative w-10 h-10 sm:w-12 sm:h-12 rounded-xl sm:rounded-2xl overflow-hidden bg-[#FFFDF7] shadow-sm border border-[#E8E3D8] group-hover:scale-105 transition-all shrink-0 pointer-events-none">
@@ -247,10 +247,10 @@ export const Header: React.FC<HeaderProps> = ({
                   />
                 </div>
                 <div className="flex flex-col min-w-0 pointer-events-none">
-                  <span className="font-headline font-black text-lg sm:text-2xl tracking-tight text-[#6E8462] leading-none group-hover:text-[#9E1B28] transition-colors">
+                  <span className="font-headline font-black text-lg sm:text-2xl tracking-tight text-[#6E8462] leading-none group-hover:text-[#9E1B28] transition-colors truncate">
                     Flaster
                   </span>
-                  <span className="text-[10px] sm:text-xs font-extrabold text-[#9E1B28] mt-0.5 leading-tight truncate">
+                  <span className="hidden sm:block text-xs font-extrabold text-[#9E1B28] mt-0.5 leading-tight truncate">
                     {t.brandSubtitle}
                   </span>
                 </div>
@@ -379,11 +379,13 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </button>
 
-              {/* PWA Install App Button (Compact on mobile, solid Emerald Green, hidden automatically in standalone mode) */}
-              <PWAInstallButton lang={lang} />
+              {/* PWA Install App Button (Desktop top bar only; on mobile lives cleanly inside the Menu drawer) */}
+              <div className="hidden md:block">
+                <PWAInstallButton lang={lang} />
+              </div>
 
-              {/* 5-Language Selector Button (العربية, English, اردو, हिन्दी, Filipino) */}
-              <div style={{ pointerEvents: 'auto' }} className="relative shrink-0">
+              {/* 5-Language Selector Button (Desktop top bar only; on mobile lives cleanly inside the Menu drawer) */}
+              <div style={{ pointerEvents: 'auto' }} className="relative hidden md:block shrink-0">
                 <button
                   ref={langButtonRef}
                   type="button"
@@ -394,11 +396,11 @@ export const Header: React.FC<HeaderProps> = ({
                   style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
                   aria-label="Select Language / اختر اللغة"
                   aria-expanded={langDropdownOpen}
-                  className="pwa-touch-btn flex items-center gap-1 px-2.5 sm:px-3 min-h-[40px] h-10 rounded-full bg-[#FAF7F2] hover:bg-amber-50 active:bg-amber-100 border border-[#EAE4DC] text-[#1C1917] text-xs font-extrabold shadow-2xs transition-all cursor-pointer select-none"
+                  className="pwa-touch-btn flex items-center gap-1 px-3 min-h-[44px] h-11 rounded-full bg-[#FAF7F2] hover:bg-amber-50 active:bg-amber-100 border border-[#EAE4DC] text-[#1C1917] text-xs font-extrabold shadow-2xs transition-all cursor-pointer select-none"
                   title="Select Language / اختر اللغة"
                 >
                   <Globe className="w-3.5 h-3.5 text-[#DC2626] shrink-0 pointer-events-none" />
-                  <span className="text-[11px] sm:text-xs pointer-events-none">
+                  <span className="text-xs pointer-events-none">
                     {activeLangObj.nativeName}
                   </span>
                   <ChevronDown
@@ -409,7 +411,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               </div>
 
-              {/* Shopping Cart Button in Pure Solid Crimson Red labeled «السلة» */}
+              {/* Shopping Cart Button in Pure Solid Crimson Red — >=44px height */}
               <button
                 type="button"
                 {...bindTap(() => {
@@ -418,12 +420,12 @@ export const Header: React.FC<HeaderProps> = ({
                   onOpenCart();
                 })}
                 style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                className="pwa-touch-btn flex items-center gap-1.5 px-2.5 sm:px-4 min-h-[40px] h-10 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] active:bg-[#991B1B] text-white font-bold text-xs sm:text-sm shadow-sm active:scale-95 transition-all shrink-0 cursor-pointer select-none"
+                className="pwa-touch-btn flex items-center gap-1.5 px-3.5 sm:px-4 min-h-[44px] h-11 rounded-full bg-[#DC2626] hover:bg-[#B91C1C] active:bg-[#991B1B] text-white font-bold text-xs sm:text-sm shadow-sm active:scale-95 transition-all shrink-0 cursor-pointer select-none"
                 title={t.cartTitle}
               >
-                <ShoppingCart className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.2] pointer-events-none" />
+                <ShoppingCart className="w-4 h-4 stroke-[2.2] pointer-events-none" />
                 <span className="pointer-events-none">{t.cartTitle}</span>
-                <span className="font-metric font-extrabold px-1.5 py-0.2 rounded-full bg-white text-[#DC2626] text-[11px] pointer-events-none">
+                <span className="font-metric font-extrabold px-1.5 py-0.5 rounded-full bg-white text-[#DC2626] text-[11px] leading-none pointer-events-none">
                   {cartCount}
                 </span>
                 {cartTotal > 0 && (
@@ -541,10 +543,10 @@ export const Header: React.FC<HeaderProps> = ({
                   type="button"
                   {...bindTap(() => setSidebarOpen(false))}
                   style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                  className="pwa-touch-btn w-9 h-9 rounded-full bg-black/20 hover:bg-black/35 border border-white/30 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  className="pwa-touch-btn min-w-[44px] min-h-[44px] w-11 h-11 rounded-full bg-black/20 hover:bg-black/35 border border-white/30 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   aria-label={t.close}
                 >
-                  <X className="w-4 h-4 pointer-events-none" />
+                  <X className="w-5 h-5 pointer-events-none" />
                 </button>
               </div>
 
@@ -559,7 +561,7 @@ export const Header: React.FC<HeaderProps> = ({
                       onOpenOrders();
                     })}
                     style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                    className="pwa-touch-btn p-3 rounded-xl bg-[#FAF7F2] hover:bg-red-50/50 border border-[#EAE4DC] flex items-center gap-2.5 text-[#1C1917] font-bold cursor-pointer"
+                    className="pwa-touch-btn min-h-[48px] p-3 rounded-xl bg-[#FAF7F2] hover:bg-red-50/50 border border-[#EAE4DC] flex items-center gap-2.5 text-[#1C1917] font-bold cursor-pointer"
                   >
                     <ReceiptText className="w-4 h-4 text-[#DC2626] shrink-0 pointer-events-none" />
                     <div className="text-start truncate pointer-events-none">
@@ -577,7 +579,7 @@ export const Header: React.FC<HeaderProps> = ({
                       if (onOpenLoyalty) onOpenLoyalty();
                     })}
                     style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                    className="pwa-touch-btn p-3 rounded-xl bg-amber-50 hover:bg-amber-100/70 border border-amber-200 flex items-center gap-2.5 text-amber-950 font-bold cursor-pointer"
+                    className="pwa-touch-btn min-h-[48px] p-3 rounded-xl bg-amber-50 hover:bg-amber-100/70 border border-amber-200 flex items-center gap-2.5 text-amber-950 font-bold cursor-pointer"
                   >
                     <Coins className="w-4 h-4 text-amber-600 shrink-0 pointer-events-none" />
                     <div className="text-start truncate pointer-events-none">
@@ -589,7 +591,41 @@ export const Header: React.FC<HeaderProps> = ({
                   </button>
                 </div>
 
-                {/* Direct App Install Card inside Sidebar */}
+                {/* Language Switcher inside Menu Drawer (Clean mobile access without cluttering top bar) */}
+                <div className="space-y-2">
+                  <div className="px-2 text-[11px] font-extrabold text-[#78716C] uppercase tracking-wider flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 text-[#DC2626]" />
+                    <span>{isArabic ? 'اللغة • Language' : 'Language • اللغة'}</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {LANGUAGE_OPTIONS.map((option) => {
+                      const isSelected = lang === option.code;
+                      return (
+                        <button
+                          key={option.code}
+                          type="button"
+                          {...bindTap(() => {
+                            onLanguageChange(option.code);
+                            setSidebarOpen(false);
+                          })}
+                          style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
+                          className={`pwa-touch-btn min-h-[44px] px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-1.5 transition-colors cursor-pointer select-none ${
+                            isSelected
+                              ? 'bg-red-50 border-[#DC2626] text-[#DC2626] font-extrabold'
+                              : 'bg-[#FAF7F2] border-[#EAE4DC] text-[#1C1917] font-semibold hover:bg-amber-50/60'
+                          }`}
+                        >
+                          <span className="truncate pointer-events-none">
+                            {option.flag} {option.nativeName}
+                          </span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-[#059669] shrink-0 pointer-events-none" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Direct App Install Card inside Sidebar (auto-hidden when already installed) */}
                 <PWAInstallButton lang={lang} variant="sidebar" />
 
                 {/* Dark Mode Toggle Button */}
@@ -823,8 +859,8 @@ export const Header: React.FC<HeaderProps> = ({
                 </div>
               </div>
 
-              {/* Bottom Sticky Action Button: تسجيل الدخول in Solid Crimson Red */}
-              <div className="p-5 bg-[#FAF7F2] border-t border-[#EAE4DC]">
+              {/* Bottom Sticky Action Button with Safe Area Bottom Padding */}
+              <div className="p-5 pwa-safe-bottom bg-[#FAF7F2] border-t border-[#EAE4DC]">
                 {customerProfile ? (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs px-1">
@@ -838,7 +874,7 @@ export const Header: React.FC<HeaderProps> = ({
                         if (onLogoutCustomer) onLogoutCustomer();
                       })}
                       style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                      className="pwa-touch-btn w-full h-11 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
+                      className="pwa-touch-btn w-full min-h-[44px] h-11 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
                     >
                       <LogOut className="w-4 h-4 pointer-events-none" />
                       <span className="pointer-events-none">{t.signOut}</span>
@@ -852,7 +888,7 @@ export const Header: React.FC<HeaderProps> = ({
                       if (onOpenAuth) onOpenAuth();
                     })}
                     style={{ pointerEvents: 'auto', touchAction: 'manipulation' }}
-                    className="pwa-touch-btn w-full h-12 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-headline font-extrabold text-sm flex items-center justify-center gap-2 shadow-md shadow-red-600/20 active:scale-95 transition-all cursor-pointer"
+                    className="pwa-touch-btn w-full min-h-[48px] h-12 rounded-xl bg-[#DC2626] hover:bg-[#B91C1C] text-white font-headline font-extrabold text-sm flex items-center justify-center gap-2 shadow-md shadow-red-600/20 active:scale-95 transition-all cursor-pointer"
                   >
                     <span className="pointer-events-none">{t.signIn}</span>
                   </button>

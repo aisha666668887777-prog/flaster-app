@@ -328,18 +328,66 @@ export async function removeMerchantPushSubscription(params: {
 export async function getMerchantPushSummary(merchantId: string): Promise<{
   enabled: boolean;
   subscriptionCount: number;
+  endpoints: string[];
   devices: Array<{ id: string; deviceLabel: string; updatedAt: string }>;
 }> {
   const subs = await loadMerchantSubscriptions(merchantId);
   return {
     enabled: subs.length > 0,
     subscriptionCount: subs.length,
+    endpoints: subs.map((s) => s.endpoint),
     devices: subs.map((s) => ({
       id: s.id,
       deviceLabel: s.deviceLabel,
       updatedAt: s.updatedAt,
     })),
   };
+}
+
+export async function getMerchantsNotificationHealth(
+  merchants: Array<{ id: string; name?: string; nameAr?: string; notificationEmail?: string }>
+): Promise<
+  Array<{
+    merchantId: string;
+    merchantName: string;
+    pushEnabled: boolean;
+    pushCount: number;
+    hasEmail: boolean;
+    emailConfigured: boolean;
+    notificationsOff: boolean;
+    warning: string;
+  }>
+> {
+  const pushCfg = getWebPushConfigStatus();
+  return Promise.all(
+    merchants.map(async (m) => {
+      const subs = await loadMerchantSubscriptions(m.id);
+      const pushCount = subs.length;
+      const pushEnabled = pushCfg.configured && pushCount > 0;
+      const hasEmail = Boolean((m.notificationEmail || '').trim());
+      const emailReady = hasEmail && pushCfg.emailFallbackConfigured;
+      const notificationsOff = !pushEnabled && !emailReady;
+      const warning = !pushCfg.configured
+        ? 'Server VAPID keys missing'
+        : pushCount === 0 && !emailReady
+          ? hasEmail
+            ? 'No push device & server email not configured'
+            : 'Notifications OFF: no push device & no fallback email'
+          : pushCount === 0
+            ? 'Web Push OFF (email fallback only)'
+            : '';
+      return {
+        merchantId: m.id,
+        merchantName: m.nameAr || m.name || m.id,
+        pushEnabled,
+        pushCount,
+        hasEmail,
+        emailConfigured: pushCfg.emailFallbackConfigured,
+        notificationsOff,
+        warning,
+      };
+    })
+  );
 }
 
 function extractCustomerFirstName(fullName?: string): string {
@@ -487,14 +535,15 @@ export async function sendRestaurantNewOrderNotification(params: {
   if (pushSentCount === 0) {
     const recipient = (params.notificationEmail || '').trim();
     if (!recipient) {
+      // Log as FAILED (not skipped) so Admin dashboard accurately reflects that ZERO notifications reached this restaurant
       recordNotificationLog({
         orderId: params.orderId,
         orderCode: params.orderCode,
         merchantId: params.merchantId,
         merchantName: params.merchantName,
         channel: 'email_fallback',
-        status: 'skipped',
-        reason: 'No restaurant notification email configured',
+        status: 'failed',
+        reason: `No notification reached restaurant: ${lastPushError} & no restaurant notification email configured.`,
       });
     } else {
       const emailRes = await sendMerchantNewOrderFallbackEmail({
@@ -514,7 +563,9 @@ export async function sendRestaurantNewOrderNotification(params: {
         channel: 'email_fallback',
         recipient,
         status: emailRes.sent ? 'sent' : 'failed',
-        reason: emailRes.sent ? 'Sent as fallback (no active Web Push delivery)' : emailRes.reason,
+        reason: emailRes.sent
+          ? 'Sent as fallback (no active Web Push delivery)'
+          : `No notification reached restaurant (${lastPushError}; email fallback failed: ${emailRes.reason})`,
       });
     }
   }
